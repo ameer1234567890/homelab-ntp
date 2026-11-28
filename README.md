@@ -1,0 +1,136 @@
+# homelab-ntp
+
+A self-contained, GPS-disciplined NTP server with a live web dashboard, in a single container.
+
+It bundles three things, supervised by one tiny init script:
+
+| Process | Role |
+|---|---|
+| **gpsd** | Reads the GPS receiver (NMEA over USB serial) and shares time with chrony |
+| **chronyd** | Serves NTP to your network, using the GPS plus internet servers as sources |
+| **dashboard** | Python (stdlib only, no pip packages) web UI for monitoring all of the above |
+
+## Features
+
+- **Sync health at a glance**: Synchronised / Drifting / Out of sync, plus offset, frequency error, stratum, RMS and root delay/dispersion
+- **Live offset chart** (last ~20 minutes), no external libraries or CDN, so it works fully offline
+- **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
+- **Time sources table** with chrony's selection state (selected, combined, excluded, falseticker...)
+- **Clients table** with request/drop counts, and **editable client names** shown instead of IP addresses
+- **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
+- Self-healing: if gpsd, chronyd or the dashboard crashes, it is restarted after 3 seconds
+
+## Requirements
+
+- Docker with Compose
+- A GPS receiver that gpsd supports, passed through as a device (default `/dev/ttyACM0`)
+- A host that lets the container hold `SYS_TIME` (used by chronyd)
+
+No GPS? The container still runs and syncs from the network sources only. The GPS card will show "offline".
+
+## Quick start
+
+```bash
+docker compose up -d --build
+```
+
+- Dashboard: `http://<host>:5433`
+- NTP server: `<host>:123/udp`
+
+Point your clients at the host, for example in `/etc/chrony/chrony.conf` or `/etc/systemd/timesyncd.conf`:
+
+```
+server <host> iburst
+```
+
+Check the logs (all three processes share one stream):
+
+```bash
+docker logs -f homelab-ntp
+```
+
+## Using the dashboard
+
+**Naming clients.** Click the ✏️ next to any client, type a name, and press Enter (Esc cancels). Saving an empty name removes it. Names are keyed by IP address and stored in `client-names.json` inside the `./chrony-state` volume, so they survive restarts and rebuilds. Clients are shown by IP (not reverse-DNS) so a name always stays attached to the same device.
+
+**Reading the GPS card.** The legend shows `used/seen` satellites per constellation. In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
+
+## Configuration
+
+Set these under `environment:` in `docker-compose.yml`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PORT` | `8080` (image) / `5433` (compose) | Dashboard listen port. Keep the `ports:` mapping and this value in sync; the health check follows it |
+| `GPS_DEVICE` | `/dev/ttyACM0` | Serial device for gpsd. If missing, the container starts without GPS |
+| `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |
+| `GPSD_LISTEN_ALL` | off | Set to `1` to expose gpsd on `:2947` to other machines (otherwise localhost only) |
+| `POLL_SECONDS` | `2` | How often the backend polls chrony and gpsd |
+| `DATA_DIR` | `/var/lib/chrony` | Where `client-names.json` is stored |
+| `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
+| `DEMO` | off | `1` runs the dashboard only, with simulated data (see Troubleshooting) |
+
+**chrony config.** The image ships a default at `config/chrony.conf`. To use your own, mount it over `/etc/chrony/chrony.conf` (the commented line in the compose file). The compose file's `./chrony-state` volume holds the drift file and client names.
+
+**Stable device name.** USB serial devices can renumber after a reboot. If that happens, map a stable path instead, e.g. `/dev/serial/by-id/usb-...` (see `ls /dev/serial/by-id/`), and set `GPS_DEVICE` to match.
+
+## How it works
+
+```
+ GPS receiver ──USB──▶ gpsd ──SHM──▶ chronyd ──UDP 123──▶ your clients
+                         │               │
+                         └─ :2947 (JSON) │ chronyc -c (command socket)
+                                  ▼      ▼
+                               dashboard (:PORT) ──▶ browser
+```
+
+`supervisor.py` starts gpsd, then chronyd, then the dashboard. The dashboard polls `chronyc -c` (tracking, sources, serverstats, clients) and reads gpsd's JSON stream directly, then serves a single static page plus a small JSON API.
+
+### HTTP API
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/status` | Everything the UI shows: chrony, GPS, recent offset history, client names |
+| `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes |
+| `GET /healthz` | Returns `ok` (used by the Docker health check) |
+
+## Troubleshooting
+
+**A "demo data" badge appears.** The backend is in demo mode: either `DEMO=1` is set, or `chronyc` wasn't found on the PATH (it falls back to demo automatically). Check:
+
+```bash
+docker logs homelab-ntp | head -5        # look for "demo=True"
+docker exec homelab-ntp which chronyc    # empty output = not installed
+```
+
+**GPS shows "offline" or "waiting for gpsd".** Check that the device is passed through and the right path is used (`docker exec homelab-ntp ls -l /dev/ttyACM0`), and look for gpsd errors in the logs.
+
+**The `GPS` source is unreachable or never selected.** gpsd needs a fix before chrony can use it; give it a few minutes with a clear sky view. Without a PPS signal, GPS-over-serial time is only accurate to roughly tens of milliseconds, so chrony may prefer the network sources for precision.
+
+**Clients all show the same IP.** With published ports (bridge networking), Docker's NAT can hide the real client addresses. Use `network_mode: host` instead of `ports:` if you need real IPs, and remember the dashboard is then on whatever `PORT` is set.
+
+**Container shows `unhealthy`.** The health check requests `/healthz` on `PORT`. Make sure `PORT` matches the port the dashboard actually listens on.
+
+## Security notes
+
+- The dashboard has **no authentication**, and anyone who can reach it can rename clients. Keep it on a trusted LAN or put it behind a reverse proxy with auth.
+- The default `chrony.conf` has `allow 0.0.0.0/0`, so the NTP server answers anyone who can reach UDP 123. Tighten it to your LAN (for example `allow 192.168.0.0/16`) if the host is internet-facing.
+- gpsd is bound to localhost unless you set `GPSD_LISTEN_ALL=1`.
+
+## Development
+
+Run the UI with fake data, no chrony, gpsd or GPS needed:
+
+```bash
+DEMO=1 PORT=8080 python3 supervisor.py     # or: DEMO=1 python3 app.py
+```
+
+Layout:
+
+```
+app.py           backend + JSON API
+supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
+static/index.html  the whole UI (HTML, CSS, JS in one file)
+config/chrony.conf default chrony config baked into the image
+Dockerfile, docker-compose.yml
+```

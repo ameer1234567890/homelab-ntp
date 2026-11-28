@@ -1,0 +1,20 @@
+services:
+  # image name is derived from the project folder (homelab-ntp)
+  homelab-ntp:
+    container_name: homelab-ntp
+    build: .
+    image: homelab-ntp:latest
+    restart: unless-stopped
+    cap_add: [SYS_TIME]
+    devices: ["/dev/ttyACM0:/dev/ttyACM0"]
+    ports:
+      - 123:123/udp
+      - 5433:5433
+    environment:
+      - PORT=5433
+      # - GPS_DEVICE=/dev/ttyACM0
+      # - CHRONYD_ARGS=-d -x      # drop -x to let chrony discipline the host clock
+      # - GPSD_LISTEN_ALL=1       # expose gpsd on :2947 to other machines
+    volumes:
+      - ./chrony-state:/var/lib/chrony
+      # - ./config/chrony.conf:/etc/chrony/chrony.conf:ro   # override baked-in config

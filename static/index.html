@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>homelab-ntp</title>
+<script>
+// apply saved/system theme before paint
+(function(){var t=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=t})();
+</script>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--ink:#101828;--mute:#667085;--line:#e4e7ec;--acc:#2563eb;--ok:#12b76a;--warn:#f79009;--bad:#f04438;--chip:#f2f4f7;--shadow:0 1px 2px rgba(16,24,40,.06),0 4px 16px rgba(16,24,40,.04)}
+[data-theme=dark]{--bg:#0b0f17;--card:#121826;--ink:#e6eaf2;--mute:#8b95a8;--line:#222b3d;--acc:#5b9dff;--chip:#1a2233;--shadow:0 1px 2px rgba(0,0,0,.4)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:background .2s,color .2s}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+h1{font-size:18px;margin:0;font-weight:650;letter-spacing:-.01em}
+.sp{flex:1}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;background:var(--chip);color:var(--mute);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.dot.ok{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+button.t{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;width:36px;height:36px;cursor:pointer;font-size:16px;box-shadow:var(--shadow)}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(12,1fr)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:var(--shadow);min-width:0}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
+@media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 6}}
+@media(max-width:600px){.grid>*{grid-column:span 12!important}}
+.lbl{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px;display:flex;justify-content:space-between}
+.big{font-size:30px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.big small{font-size:14px;color:var(--mute);font-weight:500;margin-left:3px}
+.sub{color:var(--mute);font-size:12px;margin-top:2px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin-top:6px}.kv span:nth-child(odd){color:var(--mute)}.kv span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+.tbl{overflow-x:auto}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{font-weight:500;color:var(--mute);text-align:left;font-size:12px;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-child td{border-bottom:0}
+.tag{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;background:var(--chip);color:var(--mute)}
+.tag.sel{background:color-mix(in srgb,var(--ok) 18%,transparent);color:var(--ok)}.tag.cmb{background:color-mix(in srgb,var(--acc) 18%,transparent);color:var(--acc)}.tag.bad{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}
+#chart{width:100%;height:210px;display:block}
+.sats{display:flex;align-items:flex-end;gap:4px;height:90px;margin-top:10px}
+.sats div{flex:1;border-radius:3px 3px 0 0;background:var(--line);position:relative;min-width:6px}.legend{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.legend span{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 9px;border-radius:99px;background:var(--chip);color:var(--mute)}
+.legend i{width:9px;height:9px;border-radius:50%;display:inline-block}.legend b{color:var(--ink);font-weight:600}
+.cname{font-weight:600}.cip{color:var(--mute);font-size:12px}
+.edit{border:0;background:none;color:var(--mute);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}.edit:hover{background:var(--chip);color:var(--ink)}
+.ned{display:flex;gap:6px;align-items:center}
+.ned input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--acc);border-radius:8px;padding:4px 8px;width:180px;max-width:100%}
+.ned button{font:inherit;border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:8px;padding:3px 10px;cursor:pointer}
+.sats div i{position:absolute;bottom:-16px;left:50%;transform:translateX(-50%);font-size:9px;color:var(--mute);font-style:normal}
+.empty{color:var(--mute);padding:10px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>⏱ homelab-ntp</h1><span class="pill" id="demo" hidden>demo data</span>
+  <div class="sp"></div>
+  <span class="pill"><span class="dot" id="live"></span><span id="liveTxt">connecting…</span></span>
+  <button class="t" id="theme" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
+</header>
+
+<div class="grid">
+  <div class="card c4"><div class="lbl">Sync status <span id="leap"></span></div>
+    <div class="big" id="health">–</div><div class="sub" id="healthSub"></div>
+    <div class="kv" id="trk"></div></div>
+  <div class="card c8"><div class="lbl">System clock offset <span id="range"></span></div>
+    <canvas id="chart"></canvas></div>
+
+  <div class="card c3"><div class="lbl">Offset</div><div class="big" id="offset">–</div><div class="sub">vs. reference</div></div>
+  <div class="card c3"><div class="lbl">Frequency error</div><div class="big" id="freq">–</div><div class="sub" id="skew"></div></div>
+  <div class="card c3"><div class="lbl">NTP requests served</div><div class="big" id="hits">–</div><div class="sub" id="drops"></div></div>
+  <div class="card c3"><div class="lbl">Stratum</div><div class="big" id="stratum">–</div><div class="sub" id="ref"></div></div>
+
+  <div class="card c5"><div class="lbl">GPS <span id="fix"></span></div>
+    <div class="kv" id="gps"></div>
+    <div class="legend" id="cons"></div>
+    <div class="sats" id="sats" style="margin-bottom:18px"></div></div>
+  <div class="card c7"><div class="lbl">Time sources</div><div class="tbl"><table>
+    <thead><tr><th>State</th><th>Source</th><th>Stratum</th><th>Reach</th><th>Last rx</th><th>Offset</th><th>± Error</th></tr></thead>
+    <tbody id="src"></tbody></table></div></div>
+
+  <div class="card c12"><div class="lbl">Clients <span id="cn"></span></div><div class="tbl"><table>
+    <thead><tr><th>Client</th><th>NTP requests</th><th>Dropped</th><th>Last seen</th></tr></thead>
+    <tbody id="cli"></tbody></table></div></div>
+</div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const root=document.documentElement;
+function setTheme(t){root.dataset.theme=t;localStorage.setItem('theme',t);$('theme').textContent=t==='dark'?'☀️':'🌙';draw()}
+$('theme').onclick=()=>setTheme(root.dataset.theme==='dark'?'light':'dark');
+$('theme').textContent=root.dataset.theme==='dark'?'☀️':'🌙';
+
+const css=n=>getComputedStyle(root).getPropertyValue(n).trim();
+// seconds -> human string with adaptive unit
+function dur(s){const a=Math.abs(s);if(a<1e-6)return[(s*1e9).toFixed(0),'ns'];if(a<1e-3)return[(s*1e6).toFixed(2),'µs'];if(a<1)return[(s*1e3).toFixed(3),'ms'];return[s.toFixed(3),'s']}
+const dstr=s=>dur(s).join(' ');
+const num=n=>Number(n||0).toLocaleString();
+let hist=[],last=null,names={},editing=null;
+const GN={0:['GPS','#3b82f6'],1:['SBAS','#a855f7'],2:['Galileo','#10b981'],3:['BeiDou','#f59e0b'],4:['IMES','#64748b'],5:['QZSS','#ec4899'],6:['GLONASS','#ef4444'],7:['NavIC','#14b8a6']};
+const gcol=g=>(GN[g]||[0,'#94a3b8'])[1];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function row(k,v){return `<span>${k}</span><span>${v}</span>`}
+function ago(s){return s<90?s+'s ago':s<5400?Math.round(s/60)+'m ago':Math.round(s/3600)+'h ago'}
+const SRC_TAG={'*':['selected','sel'],'+':['combined','cmb'],'-':['excluded',''],'?':['unreachable','bad'],'x':['falseticker','bad'],'~':['too variable','bad']};
+
+function render(d){
+  const c=d.chrony||{},t=c.tracking,g=d.gps||{};
+  $('demo').hidden=!d.demo;
+  const age=Date.now()/1000-d.updated, ok=!d.error&&age<10;
+  $('live').className='dot '+(ok?'ok':'bad');$('liveTxt').textContent=ok?'live':(d.error?'backend error':'stale');
+  if(!t){$('health').textContent=d.error||'waiting…';return}
+  const off=Math.abs(t.offset), good=t.leap==='Normal'&&off<1e-3, warn=off<0.1;
+  $('health').innerHTML=`<span style="color:var(--${good?'ok':warn?'warn':'bad'})">${good?'Synchronised':warn?'Drifting':'Out of sync'}</span>`;
+  $('healthSub').textContent=`Updated every ${t.interval.toFixed(0)}s · RMS ${dstr(t.rms)}`;
+  $('leap').textContent=t.leap||'';
+  $('trk').innerHTML=row('Reference',t.refid)+row('Last offset',dstr(t.last_offset))+row('Root delay',dstr(t.root_delay))+row('Root dispersion',dstr(t.root_disp));
+  const [ov,ou]=dur(t.offset);$('offset').innerHTML=`${t.offset>=0?'+':''}${ov}<small>${ou}</small>`;
+  $('freq').innerHTML=`${t.freq_ppm.toFixed(3)}<small>ppm</small>`;$('skew').textContent=`skew ${t.skew.toFixed(3)} ppm`;
+  $('stratum').textContent=t.stratum;$('ref').textContent='ref: '+t.refid;
+  const s=c.server||{};$('hits').textContent=num(s.ntp_hits);$('drops').textContent=`${num(s.ntp_drops)} dropped · ${num(s.nke_hits)} NTS-KE`;
+
+  // GPS
+  const modes=['no data','no fix','2D fix','3D fix'];
+  if(!g.connected){$('fix').textContent='offline';$('gps').innerHTML=`<div class="empty">${g.error||'no gpsd data'}</div>`;$('sats').innerHTML=''}
+  else{
+    $('fix').innerHTML=`<span class="tag ${g.mode>=2?'sel':'bad'}">${modes[g.mode]||'?'}</span>`;
+    const p=(v,d=1,u='')=>v==null?'–':v.toFixed(d)+u;
+    $('gps').innerHTML=row('Satellites',`${g.used} used / ${g.seen} seen`)+row('Position',g.lat==null?'–':`${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}`)+
+      row('Altitude',p(g.alt,1,' m'))+row('HDOP / PDOP',`${p(g.hdop,2)} / ${p(g.pdop,2)}`)+row('Est. time error',g.ept==null?'–':dstr(g.ept))+row('GPS time',g.time?g.time.replace('T',' ').replace(/\..*|Z/,'')+' UTC':'–');
+    const by={};g.sats.forEach(x=>{const k=x.gnss==null?-1:x.gnss;(by[k]=by[k]||{n:x.gnss_name||'Unknown',u:0,t:0}).t++;by[k].u+=x.used?1:0});
+    $('cons').innerHTML=Object.entries(by).sort((a,b)=>b[1].t-a[1].t).map(([k,v])=>`<span><i style="background:${gcol(+k)}"></i>${v.n} <b>${v.u}/${v.t}</b></span>`).join('');
+    $('sats').innerHTML=[...g.sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||b.snr-a.snr).slice(0,28).map(x=>`<div style="height:${Math.max(4,Math.min(100,x.snr*2))}%;background:${gcol(x.gnss)};opacity:${x.used?1:.35}" title="${x.gnss_name} ${x.prn} · ${x.snr} dB-Hz · ${x.used?'used in fix':'not used'}"><i>${x.prn}</i></div>`).join('');
+  }
+  // sources
+  $('src').innerHTML=(c.sources||[]).map(x=>{const [n,k]=SRC_TAG[x.state]||[x.state,''];
+    return `<tr><td><span class="tag ${k}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx}s</td><td>${dstr(x.offset)}</td><td>${dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
+  last=d;names=d.names||{};renderClients();
+  hist=d.history||[];draw();
+}
+
+function renderClients(){
+  if(editing!==null||!last)return;           // don't clobber the input while typing
+  const cl=(last.chrony||{}).clients||[];$('cn').textContent=cl.length?cl.length+' shown':'';
+  $('cli').innerHTML=cl.map(x=>{const n=names[x.host];
+    return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}">✏️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null?'–':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
+}
+function startEdit(h,cell){
+  editing=h;cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(h)}" value="${esc(names[h]||'')}"><button>Save</button><button data-x>Cancel</button></div>`;
+  const i=cell.querySelector('input'),[sv,cx]=cell.querySelectorAll('button');i.focus();i.select();
+  const done=()=>{editing=null;renderClients()};
+  const save=async()=>{try{const r=await fetch('/api/clients/name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host:h,name:i.value})});
+    if(r.ok)names=(await r.json()).names}catch(e){}done()};
+  sv.onclick=save;cx.onclick=done;i.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape')done()};
+}
+$('cli').addEventListener('click',e=>{const b=e.target.closest('.edit');if(b)startEdit(b.dataset.h,b.closest('td'))});
+
+function draw(){
+  const cv=$('chart'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+  cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext('2d');x.scale(dpr,dpr);x.clearRect(0,0,w,h);
+  if(hist.length<2){x.fillStyle=css('--mute');x.fillText('collecting samples…',12,24);return}
+  const ys=hist.map(p=>p[1]);let lo=Math.min(...ys,0),hi=Math.max(...ys,0);const pad=(hi-lo||1)*.15;lo-=pad;hi+=pad;
+  const L=52,R=8,T=8,B=20,X=i=>L+(w-L-R)*i/(hist.length-1),Y=v=>T+(h-T-B)*(1-(v-lo)/(hi-lo));
+  x.font='11px system-ui';x.strokeStyle=css('--line');x.fillStyle=css('--mute');x.lineWidth=1;
+  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.textAlign='right';x.fillText(v.toFixed(1)+' µs',L-6,y+4)}
+  x.setLineDash([4,4]);x.strokeStyle=css('--mute');x.beginPath();x.moveTo(L,Y(0));x.lineTo(w-R,Y(0));x.stroke();x.setLineDash([]);
+  const grad=x.createLinearGradient(0,T,0,h-B);grad.addColorStop(0,css('--acc')+'44');grad.addColorStop(1,css('--acc')+'00');
+  x.beginPath();hist.forEach((p,i)=>i?x.lineTo(X(i),Y(p[1])):x.moveTo(X(i),Y(p[1])));
+  x.strokeStyle=css('--acc');x.lineWidth=2;x.lineJoin='round';x.stroke();
+  x.lineTo(X(hist.length-1),h-B);x.lineTo(L,h-B);x.fillStyle=grad;x.fill();
+  const span=hist[hist.length-1][0]-hist[0][0];$('range').textContent='last '+(span<120?Math.round(span)+'s':Math.round(span/60)+' min');
+}
+addEventListener('resize',draw);
+
+async function tick(){
+  try{const r=await fetch('/api/status',{cache:'no-store'});render(await r.json())}
+  catch(e){$('live').className='dot bad';$('liveTxt').textContent='offline'}
+}
+tick();setInterval(tick,2000);
+</script>
+</body>
+</html>

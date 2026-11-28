@@ -1,0 +1,11 @@
+FROM alpine:3.20
+RUN apk add --no-cache python3 chrony gpsd
+WORKDIR /app
+COPY app.py supervisor.py ./
+COPY static ./static
+COPY config/chrony.conf /etc/chrony/chrony.conf
+ENV PORT=8080 GPS_DEVICE=/dev/ttyACM0
+EXPOSE 5433/tcp 123/udp
+HEALTHCHECK --interval=30s --timeout=4s --start-period=15s \
+  CMD python3 -c "import urllib.request as u;u.urlopen('http://127.0.0.1:'+__import__('os').environ.get('PORT','8080')+'/healthz',timeout=3)" || exit 1
+ENTRYPOINT ["python3", "-u", "/app/supervisor.py"]

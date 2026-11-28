@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""homelab-ntp - stdlib-only backend for chrony + gpsd. Set DEMO=1 for fake data."""
+import json, math, os, random, shutil, socket, subprocess, threading, time
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("PORT", 8080))
+GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
+POLL = float(os.environ.get("POLL_SECONDS", 2))
+DEMO = os.environ.get("DEMO") == "1" or not shutil.which("chronyc")
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+state = {"chrony": {}, "gps": {}, "updated": 0, "demo": DEMO}
+history = deque(maxlen=2000)  # one point per POLL
+lock = threading.Lock()
+
+def f(x, d=0.0):
+    try: return float(x)
+    except (TypeError, ValueError): return d
+
+def chronyc(*args, numeric=False):
+    r = subprocess.run(["chronyc", *(["-n"] if numeric else []), "-c", *args], capture_output=True, text=True, timeout=5)
+    return [l.split(",") for l in r.stdout.strip().splitlines() if l]
+
+def read_chrony():
+    out = {}
+    t = chronyc("tracking")[0]
+    leap = t[13] if len(t) > 13 else ""
+    out["tracking"] = dict(refid=t[1] or t[0], stratum=int(f(t[2])), offset=f(t[4]), last_offset=f(t[5]),
+        rms=f(t[6]), freq_ppm=f(t[7]), skew=f(t[9]), root_delay=f(t[10]), root_disp=f(t[11]),
+        interval=f(t[12]), leap=leap)
+    out["sources"] = [dict(mode=s[0], state=s[1], name=s[2], stratum=int(f(s[3])), poll=int(f(s[4])),
+        reach=s[5], lastrx=int(f(s[6])), offset=f(s[7]), error=f(s[9] if len(s) > 9 else 0)) for s in chronyc("sources")]
+    try:
+        s = chronyc("serverstats")[0]
+        out["server"] = dict(ntp_hits=int(f(s[0])), nke_hits=int(f(s[1])), cmd_hits=int(f(s[2])), ntp_drops=int(f(s[3])))
+    except Exception: out["server"] = {}
+    try:
+        out["clients"] = [dict(host=c[0], ntp=int(f(c[1])), drops=int(f(c[2])), last=int(f(c[9])) if len(c) > 9 else None)
+                          for c in chronyc("clients", numeric=True)][:50]
+    except Exception: out["clients"] = []
+    return out
+
+# ---- client names (persisted JSON: {ip: name}) ----
+def _data_dir():
+    for d in (os.environ.get("DATA_DIR"), "/var/lib/chrony", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")):
+        if not d: continue
+        try:
+            os.makedirs(d, exist_ok=True)
+            if os.access(d, os.W_OK): return d
+        except OSError: pass
+    return "."
+NAMES_FILE = os.path.join(_data_dir(), "client-names.json")
+names, names_lock = {}, threading.Lock()
+try: names.update(json.load(open(NAMES_FILE)))
+except (OSError, ValueError): pass
+
+def set_name(host, name):
+    host, name = str(host).strip()[:64], " ".join(str(name).split())[:40]
+    if not host: raise ValueError("host required")
+    with names_lock:
+        if name: names[host] = name
+        else: names.pop(host, None)
+        tmp = NAMES_FILE + ".tmp"
+        with open(tmp, "w") as fh: json.dump(names, fh, indent=1, sort_keys=True)
+        os.replace(tmp, NAMES_FILE)
+        return dict(names)
+
+# ---- GNSS constellation names ----
+GNSS = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 4: "IMES", 5: "QZSS", 6: "GLONASS", 7: "NavIC"}
+def gnss_id(sat):
+    g = sat.get("gnssid")
+    if g in GNSS: return g
+    n = sat.get("PRN") or 0   # fallback: gpsd PRN ranges (older gpsd / non-u-blox receivers)
+    for lo, hi, gid in ((1, 32, 0), (33, 63, 1), (64, 96, 6), (120, 158, 1), (173, 182, 4), (193, 202, 5),
+                        (201, 237, 3), (301, 336, 2), (401, 437, 3), (501, 518, 7)):
+        if lo <= n <= hi: return gid
+    return None
+
+# ---- gpsd reader (raw JSON over TCP, no gpsd-clients needed) ----
+gps = {}
+def gps_loop():
+    while True:
+        try:
+            with socket.create_connection(GPSD, timeout=5) as s:
+                s.sendall(b'?WATCH={"enable":true,"json":true};\n')
+                s.settimeout(30)
+                buf = b""
+                while True:
+                    d = s.recv(4096)
+                    if not d: break
+                    buf += d
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        try: m = json.loads(line)
+                        except ValueError: continue
+                        c = m.get("class")
+                        if c == "TPV": gps["tpv"] = m; gps["seen"] = time.time()
+                        elif c == "SKY" and "satellites" in m: gps["sky"] = m
+                        elif c == "DEVICES": gps["devices"] = m.get("devices", [])
+        except Exception as e:
+            gps["error"] = str(e)
+        time.sleep(3)
+
+def gps_snapshot():
+    if "tpv" not in gps: return {"connected": False, "error": gps.get("error", "waiting for gpsd")}
+    t, sky = gps["tpv"], gps.get("sky", {})
+    sats = [dict(prn=s.get("PRN"), el=s.get("el"), az=s.get("az"), snr=s.get("ss", 0), used=bool(s.get("used")),
+                 gnss=gnss_id(s), gnss_name=GNSS.get(gnss_id(s), "Unknown")) for s in sky.get("satellites", [])]
+    return dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
+        speed=t.get("speed"), time=t.get("time"), epx=t.get("epx"), epy=t.get("epy"), ept=t.get("ept"),
+        hdop=sky.get("hdop"), pdop=sky.get("pdop"), used=sum(s["used"] for s in sats), seen=len(sats),
+        sats=sats, age=time.time() - gps.get("seen", 0))
+
+# ---- demo data ----
+def demo():
+    t = time.time(); ph = t / 40
+    off = 2.2e-6 * math.sin(ph) + random.gauss(0, 4e-7)
+    mix = [0] * 6 + [2] * 4 + [6] * 3 + [3] * 3 + [1]
+    sats = [dict(prn=i + 1, el=random.Random(i).randint(8, 85), az=random.Random(i + 40).randint(0, 359),
+                 snr=max(0, int(32 + 10 * math.sin(i + ph / 3))), used=i % 4 != 3, gnss=g, gnss_name=GNSS[g]) for i, g in enumerate(mix)]
+    ch = dict(tracking=dict(refid="GPS", stratum=1, offset=off, last_offset=off, rms=9e-7, freq_ppm=-4.213 + 0.01 * math.sin(ph),
+              skew=0.012, root_delay=1.2e-4, root_disp=2.1e-4, interval=16, leap="Normal"),
+        sources=[dict(mode="#", state="*", name="GPS", stratum=0, poll=4, reach="377", lastrx=3, offset=off, error=1e-4),
+                 dict(mode="^", state="+", name="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=21, offset=2.1e-4, error=2e-3),
+                 dict(mode="^", state="+", name="time.google.com", stratum=1, poll=6, reach="377", lastrx=40, offset=-1.4e-4, error=1.8e-3),
+                 dict(mode="^", state="-", name="ntp1.us.pool.example", stratum=2, poll=7, reach="376", lastrx=88, offset=9.0e-4, error=5e-3)],
+        server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0),
+        clients=[dict(host=h, ntp=n, drops=0, last=l) for h, n, l in [("192.168.1.20", 8421, 31), ("192.168.1.31", 3302, 58), ("10.0.0.7", 118, 412)]])
+    g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+             epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4)
+    return ch, g
+
+def poller():
+    n = 0
+    while True:
+        try:
+            ch, g = demo() if DEMO else (read_chrony(), gps_snapshot())
+            with lock:
+                state.update(chrony=ch, gps=g, updated=time.time(), error=None)
+                tr = ch["tracking"]
+                history.append([round(time.time(), 1), tr["offset"] * 1e6, tr["freq_ppm"]])
+        except Exception as e:
+            with lock: state["error"] = str(e)
+        time.sleep(POLL)
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body, ctype):
+        self.send_response(code); self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store"); self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        if self.path.split("?")[0] != "/api/clients/name": return self.send(404, b"not found", "text/plain")
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            if n > 4096: raise ValueError("too large")
+            b = json.loads(self.rfile.read(n))
+            out = set_name(b["host"], b.get("name", ""))
+            self.send(200, json.dumps({"names": out}).encode(), "application/json")
+        except (ValueError, KeyError, TypeError) as e:
+            self.send(400, json.dumps({"error": str(e)}).encode(), "application/json")
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/api/status":
+            with lock: body = json.dumps({**state, "history": list(history)[-600:], "names": dict(names)}).encode()
+            return self.send(200, body, "application/json")
+        if p == "/healthz": return self.send(200, b"ok", "text/plain")
+        if p in ("/", "/index.html"):
+            return self.send(200, open(os.path.join(STATIC, "index.html"), "rb").read(), "text/html; charset=utf-8")
+        self.send(404, b"not found", "text/plain")
+
+if __name__ == "__main__":
+    threading.Thread(target=poller, daemon=True).start()
+    if not DEMO: threading.Thread(target=gps_loop, daemon=True).start()
+    print(f"homelab-ntp on :{PORT} (demo={DEMO})", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
