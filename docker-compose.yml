@@ -2,8 +2,7 @@ services:
   # image name is derived from the project folder (homelab-ntp)
   homelab-ntp:
     container_name: homelab-ntp
-    build: .
-    image: homelab-ntp:latest
+    image: ameer1234567890/homelab-ntp:latest
     restart: unless-stopped
     cap_add: [SYS_TIME]
     devices: ["/dev/ttyACM0:/dev/ttyACM0"]
