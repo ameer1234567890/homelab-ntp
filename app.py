@@ -22,6 +22,11 @@ def chronyc(*args, numeric=False):
     r = subprocess.run(["chronyc", *(["-n"] if numeric else []), "-c", *args], capture_output=True, text=True, timeout=5)
     return [l.split(",") for l in r.stdout.strip().splitlines() if l]
 
+def ago_secs(v):
+    """Seconds since last packet; chrony reports 'never' as -1 (or its uint32 form, 4294967295)."""
+    n = int(f(v, -1))
+    return n if 0 <= n < 2**31 else None
+
 def read_chrony():
     out = {}
     t = chronyc("tracking")[0]
@@ -36,7 +41,8 @@ def read_chrony():
         out["server"] = dict(ntp_hits=int(f(s[0])), nke_hits=int(f(s[1])), cmd_hits=int(f(s[2])), ntp_drops=int(f(s[3])))
     except Exception: out["server"] = {}
     try:
-        out["clients"] = [dict(host=c[0], ntp=int(f(c[1])), drops=int(f(c[2])), last=int(f(c[9])) if len(c) > 9 else None)
+        # columns: host, ntp, ntp_drop, int, intl, last_ntp, cmd, cmd_drop, int, last_cmd
+        out["clients"] = [dict(host=c[0], ntp=int(f(c[1])), drops=int(f(c[2])), last=ago_secs(c[5] if len(c) > 5 else None))
                           for c in chronyc("clients", numeric=True)][:50]
     except Exception: out["clients"] = []
     return out

@@ -145,7 +145,7 @@ function renderClients(){
   if(editing!==null||!last)return;           // don't clobber the input while typing
   const cl=(last.chrony||{}).clients||[];$('cn').textContent=cl.length?cl.length+' shown':'';
   $('cli').innerHTML=cl.map(x=>{const n=names[x.host];
-    return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}">✏️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null?'–':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
+    return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}">✏️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null||x.last<0||x.last>=2147483648?'never':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
 }
 function startEdit(h,cell){
   editing=h;cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(h)}" value="${esc(names[h]||'')}"><button>Save</button><button data-x>Cancel</button></div>`;
