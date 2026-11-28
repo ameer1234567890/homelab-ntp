@@ -109,6 +109,14 @@ docker exec homelab-ntp which chronyc    # empty output = not installed
 
 **The `GPS` source is unreachable or never selected.** gpsd needs a fix before chrony can use it; give it a few minutes with a clear sky view. Without a PPS signal, GPS-over-serial time is only accurate to roughly tens of milliseconds, so chrony may prefer the network sources for precision.
 
+**Network sources show `pending` or `no response` while GPS is selected.** In chrony, the `?` state covers both startup (fewer than 3 samples collected) and lost connectivity. The dashboard tells them apart using the Reach column. `pending` (reach above 0) is normal for the first minute or two after start, and also if replies keep failing chrony's quality checks. `no response` (reach 0) means no replies are arriving at all: check DNS and outbound UDP 123 from the container, for example:
+
+```bash
+docker exec homelab-ntp chronyc sources -v
+docker exec homelab-ntp chronyc ntpdata
+docker exec homelab-ntp nslookup time.cloudflare.com
+```
+
 **Clients all show the same IP.** With published ports (bridge networking), Docker's NAT can hide the real client addresses. Use `network_mode: host` instead of `ports:` if you need real IPs, and remember the dashboard is then on whatever `PORT` is set.
 
 **Container shows `unhealthy`.** The health check requests `/healthz` on `PORT`. Make sure `PORT` matches the port the dashboard actually listens on.

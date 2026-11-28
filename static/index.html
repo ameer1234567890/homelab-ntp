@@ -136,8 +136,11 @@ function render(d){
     $('sats').innerHTML=[...g.sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||b.snr-a.snr).slice(0,28).map(x=>`<div style="height:${Math.max(4,Math.min(100,x.snr*2))}%;background:${gcol(x.gnss)};opacity:${x.used?1:.35}" title="${x.gnss_name} ${x.prn} · ${x.snr} dB-Hz · ${x.used?'used in fix':'not used'}"><i>${x.prn}</i></div>`).join('');
   }
   // sources
-  $('src').innerHTML=(c.sources||[]).map(x=>{const [n,k]=SRC_TAG[x.state]||[x.state,''];
-    return `<tr><td><span class="tag ${k}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx}s</td><td>${dstr(x.offset)}</td><td>${dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
+  $('src').innerHTML=(c.sources||[]).map(x=>{let [n,k]=SRC_TAG[x.state]||[x.state,''],tip='';
+    if(x.state==='?'){const none=/^0+$/.test(x.reach);
+      if(none){n='no response';k='bad';tip='No replies received (reach 0): check DNS, firewall and outbound UDP 123'}
+      else{n='pending';k='';tip='Replies are arriving, but chrony needs at least 3 good samples, or recent ones failed its quality tests'}}
+    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx}s</td><td>${dstr(x.offset)}</td><td>${dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
   last=d;names=d.names||{};renderClients();
   hist=d.history||[];draw();
 }
