@@ -1,5 +1,4 @@
 services:
-  # image name is derived from the project folder (homelab-ntp)
   homelab-ntp:
     container_name: homelab-ntp
     image: ameer1234567890/homelab-ntp:latest

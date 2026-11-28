@@ -31,8 +31,10 @@ No GPS? The container still runs and syncs from the network sources only. The GP
 ## Quick start
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
+
+This pulls the prebuilt multi-arch image `ameer1234567890/homelab-ntp` (also published as `ghcr.io/ameer1234567890/homelab-ntp`). To build from source instead, replace the `image:` line in `docker-compose.yml` with `build: .` and run `docker compose up -d --build`.
 
 - Dashboard: `http://<host>:5433`
 - NTP server: `<host>:123/udp`
@@ -134,3 +136,7 @@ static/index.html  the whole UI (HTML, CSS, JS in one file)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml
 ```
+
+## License
+
+[MIT](LICENSE) © 2026 Ameer Dawood
