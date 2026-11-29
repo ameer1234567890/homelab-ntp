@@ -1,4 +1,6 @@
-# homelab-ntp
+<p align="center"><img src="static/icon-512.png" alt="homelab-ntp icon" width="112"></p>
+
+<h1 align="center">homelab-ntp</h1>
 
 A self-contained, GPS-disciplined NTP server with a live web dashboard, in a single container.
 
@@ -169,6 +171,7 @@ Layout:
 app.py           backend + JSON API
 supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
 static/index.html  the whole UI (HTML, CSS, JS in one file)
+static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
 tests/           unit tests (parsing, poller, history)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml

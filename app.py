@@ -13,6 +13,9 @@ ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGIN
 DEMO = os.environ.get("DEMO") == "1"   # fake data ONLY when explicitly requested
 CHRONYC_MISSING = not DEMO and not shutil.which("chronyc")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+ASSETS = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+          "/favicon.ico": ("favicon.ico", "image/x-icon"), "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+          "/icon-512.png": ("icon-512.png", "image/png")}
 
 state = {"chrony": {}, "gps": {}, "updated": 0, "demo": DEMO}
 lock = threading.Lock()
@@ -379,9 +382,9 @@ def poller():
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
-    def send(self, code, body, ctype):
+    def send(self, code, body, ctype, cache="no-store"):
         self.send_response(code); self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store"); self.end_headers()
+        self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", cache); self.end_headers()
         self.wfile.write(body)
     def csrf_problem(self):
         """Returns (status, message) if a state-changing request looks cross-site, else None."""
@@ -425,6 +428,11 @@ class H(BaseHTTPRequestHandler):
             if r not in HIST_RANGES: return self.send(400, json.dumps({"error": "range must be one of: " + ", ".join(HIST_RANGES)}).encode(), "application/json")
             return self.send(200, json.dumps(HISTORY.query(HIST_RANGES[r])).encode(), "application/json")
         if p == "/healthz": return self.send(200, b"ok", "text/plain")
+        if p in ASSETS:   # fixed whitelist, so no path from the request ever reaches the filesystem
+            name, ctype = ASSETS[p]
+            try: body = open(os.path.join(STATIC, name), "rb").read()
+            except OSError: return self.send(404, b"not found", "text/plain")
+            return self.send(200, body, ctype, cache="public, max-age=86400")
         if p in ("/", "/index.html"):
             return self.send(200, open(os.path.join(STATIC, "index.html"), "rb").read(), "text/html; charset=utf-8")
         self.send(404, b"not found", "text/plain")

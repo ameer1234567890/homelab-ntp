@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>homelab-ntp</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#f4f6fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0f17" media="(prefers-color-scheme: dark)">
 <script>
 // apply saved/system theme before paint
 (function(){var t=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');document.documentElement.dataset.theme=t})();
@@ -16,7 +21,8 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:background .2s,color .2s}
 .wrap{max-width:1180px;margin:0 auto;padding:20px 16px 48px}
 header{display:flex;align-items:center;gap:12px;margin-bottom:18px}
-h1{font-size:18px;margin:0;font-weight:650;letter-spacing:-.01em}
+h1{font-size:18px;margin:0;font-weight:650;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+.logo{width:30px;height:30px;border-radius:8px;display:block}
 .sp{flex:1}
 .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;background:var(--chip);color:var(--mute);font-size:12px}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}
@@ -76,7 +82,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 <body>
 <div class="wrap">
 <header>
-  <h1>⏱ homelab-ntp</h1><span class="pill" id="demo" hidden>demo data</span>
+  <h1><img class="logo" src="/icon.svg" alt="" width="30" height="30">homelab-ntp</h1><span class="pill" id="demo" hidden>demo data</span>
   <div class="sp"></div>
   <span class="pill"><span class="dot" id="live"></span><span id="liveTxt">connecting…</span></span>
   <button class="t" id="theme" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
