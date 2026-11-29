@@ -191,10 +191,14 @@ def gps_loop():
             gps["error"] = msg
         time.sleep(3)
 
+def _angle(v, lo, hi):
+    """Valid finite angle within [lo, hi], else None (receivers occasionally report junk or omit it)."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi else None
+
 def gps_snapshot():
     if "tpv" not in gps: return {"connected": False, "error": gps.get("error", "waiting for data from gpsd")}
     t, sky = gps["tpv"], gps.get("sky", {})
-    sats = [dict(prn=s.get("PRN"), el=s.get("el"), az=s.get("az"), snr=s.get("ss", 0), used=bool(s.get("used")),
+    sats = [dict(prn=s.get("PRN"), el=_angle(s.get("el"), -90, 90), az=_angle(s.get("az"), 0, 360), snr=s.get("ss", 0), used=bool(s.get("used")),
                  gnss=gnss_id(s), gnss_name=GNSS.get(gnss_id(s), "Unknown")) for s in sky.get("satellites", [])]
     return clean(dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
         speed=t.get("speed"), time=t.get("time"), epx=t.get("epx"), epy=t.get("epy"), ept=t.get("ept"),
@@ -206,7 +210,8 @@ def demo():
     t = time.time(); ph = t / 40
     off = 2.2e-6 * math.sin(ph) + random.gauss(0, 4e-7)
     mix = [0] * 6 + [2] * 4 + [6] * 3 + [3] * 3 + [1]
-    sats = [dict(prn=i + 1, el=random.Random(i).randint(8, 85), az=random.Random(i + 40).randint(0, 359),
+    sats = [dict(prn=i + 1, el=round(max(5, min(88, random.Random(i).randint(10, 80) + 6 * math.sin(ph / 6 + i))), 1),
+                 az=round((random.Random(i + 40).randint(0, 359) + t * 0.02 * (1 + i % 3)) % 360, 1),
                  snr=max(0, int(32 + 10 * math.sin(i + ph / 3))), used=i % 4 != 3, gnss=g, gnss_name=GNSS[g]) for i, g in enumerate(mix)]
     ch = dict(tracking=dict(refid="GPS", stratum=1, offset=off, last_offset=off, rms=9e-7, freq_ppm=-4.213 + 0.01 * math.sin(ph),
               skew=0.012, root_delay=1.2e-4, root_disp=2.1e-4, interval=16, leap="Normal"),

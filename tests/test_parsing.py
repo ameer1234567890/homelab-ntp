@@ -123,4 +123,17 @@ class Poller(unittest.TestCase):
         app.gps.clear(); app.gps.update(tpv={"mode": 3}, seen=app.time.time() - 40, error="cannot read from gpsd")
         g = app.gps_snapshot(); self.assertEqual(g["error"], "cannot read from gpsd"); self.assertGreater(g["age"], 30); app.gps.clear()
 
+class SkyAngles(unittest.TestCase):
+    def test_angles_validated(self):
+        for v, lo, hi, want in ((45, -90, 90, 45.0), (-5.5, -90, 90, -5.5), (540, -90, 90, None), (361, 0, 360, None), (-1, 0, 360, None),
+                                (None, 0, 360, None), ("12", 0, 360, None), (float("nan"), 0, 360, None), (True, 0, 360, None)):
+            self.assertEqual(app._angle(v, lo, hi), want, v)
+    def test_snapshot_marks_bad_positions_as_none_but_keeps_satellite(self):
+        sky = {"satellites": [{"PRN": 5, "el": 30, "az": 100, "ss": 35, "used": True, "gnssid": 0},
+                              {"PRN": 6, "el": 540, "az": 3250, "ss": 20, "used": False, "gnssid": 2}, {"PRN": 7, "ss": 10}]}
+        app.gps.clear(); app.gps.update(tpv={"mode": 3}, sky=sky, seen=app.time.time())
+        g = app.gps_snapshot(); app.gps.clear()
+        self.assertEqual([(x["prn"], x["el"], x["az"]) for x in g["sats"]], [(5, 30.0, 100.0), (6, None, None), (7, None, None)])
+        self.assertEqual(g["seen"], 3)
+
 if __name__ == "__main__": unittest.main()

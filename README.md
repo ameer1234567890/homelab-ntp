@@ -15,6 +15,7 @@ It bundles three things, supervised by one tiny init script:
 - **Sync health at a glance**: Synchronised / Drifting / Out of sync, plus offset, frequency error, stratum, RMS and root delay/dispersion
 - **Live offset chart** (last ~20 minutes), no external libraries or CDN, so it works fully offline
 - **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
+- **Sky view**: a polar plot of every satellite by azimuth and elevation (north up, zenith at the centre, horizon at the rim), colored by constellation, with a table of constellation, PRN, elevation, azimuth, signal strength and whether each satellite is used in the fix
 - **Time sources table** with chrony's selection state (selected, combined, excluded, falseticker...)
 - **Clients table** with request/drop counts, and **editable client names** shown instead of IP addresses
 - **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
@@ -55,7 +56,7 @@ docker logs -f homelab-ntp
 
 **Naming clients.** Click the ✏️ next to any client, type a name, and press Enter (Esc cancels). Saving an empty name removes it. Names are keyed by IP address and stored in `client-names.json` inside the `./chrony-state` volume, so they survive restarts and rebuilds. Clients are shown by IP (not reverse-DNS) so a name always stays attached to the same device.
 
-**Reading the GPS card.** The legend shows `used/seen` satellites per constellation. In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
+**Reading the GPS card.** The legend shows `used/seen` satellites per constellation. In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
 
 ## Configuration
 
