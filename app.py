@@ -79,6 +79,25 @@ def parse_sources(rows):
         except ParseError as e: warns.append(str(e))
     return out, warns
 
+def parse_sourcestats(rows):
+    """Per-source regression stats, keyed by source name. Columns: name, np, nr, span, freq_ppm, skew_ppm, offset, std_dev.
+    Returns (stats_by_name, warnings); bad rows are skipped and reported."""
+    out, warns, c = {}, [], "sourcestats"
+    for r in rows:
+        try:
+            _need(r, c, 8)
+            out[r[0]] = dict(np=_int(r, 1, c, "samples"), span=_flt(r, 3, c, "span"), freq_ppm=_flt(r, 4, c, "frequency"),
+                             skew_ppm=_flt(r, 5, c, "frequency skew"), std_dev=_flt(r, 7, c, "standard deviation"))
+        except ParseError as e: warns.append(str(e))
+    return out, warns
+
+def parse_activity(rows):
+    """Columns: online, offline, burst_online, burst_offline, unresolved (sources whose DNS name has not resolved yet)."""
+    if not rows: raise ParseError("chronyc activity: empty output")
+    a = rows[0]; c = "activity"; _need(a, c, 5)
+    return dict(online=_int(a, 0, c, "online"), offline=_int(a, 1, c, "offline"), burst_online=_int(a, 2, c, "burst online"),
+                burst_offline=_int(a, 3, c, "burst offline"), unresolved=_int(a, 4, c, "unresolved"))
+
 def parse_serverstats(rows):
     if not rows: raise ParseError("chronyc serverstats: empty output")
     s = rows[0]; c = "serverstats"; _need(s, c, 4)
@@ -112,10 +131,15 @@ def chrony_version():
     except Exception: return None
 
 def read_chrony():
-    """tracking/sources are essential (errors abort the poll); serverstats/clients degrade to warnings."""
+    """tracking/sources are essential (errors abort the poll); sourcestats/activity/serverstats/clients degrade to warnings."""
     out, warns = {}, []
     out["tracking"] = parse_tracking(chronyc("tracking"))
     out["sources"], w = parse_sources(chronyc("sources")); warns += w
+    try: stats, w = parse_sourcestats(chronyc("sourcestats")); warns += w
+    except (ParseError, RuntimeError) as e: stats = {}; warns.append(str(e))
+    for src in out["sources"]: src["stats"] = stats.get(src["name"])        # None until chrony has stats for it
+    try: out["activity"] = parse_activity(chronyc("activity"))
+    except (ParseError, RuntimeError) as e: out["activity"] = {}; warns.append(str(e))
     try: out["server"] = parse_serverstats(chronyc("serverstats"))
     except (ParseError, RuntimeError) as e: out["server"] = {}; warns.append(str(e))
     try: out["clients"], w = parse_clients(chronyc("clients", numeric=True)); warns += w
@@ -311,10 +335,15 @@ def demo():
                  snr=max(0, int(32 + 10 * math.sin(i + ph / 3))), used=i % 4 != 3, gnss=g, gnss_name=GNSS[g]) for i, g in enumerate(mix)]
     ch = dict(tracking=dict(refid="GPS", stratum=1, offset=off, last_offset=off, rms=9e-7, freq_ppm=demo_freq(t),
               skew=0.012, root_delay=1.2e-4, root_disp=2.1e-4, interval=16, leap="Normal"),
-        sources=[dict(mode="#", state="*", name="GPS", stratum=0, poll=4, reach="377", lastrx=3, offset=off, error=1e-4),
-                 dict(mode="^", state="+", name="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=21, offset=2.1e-4, error=2e-3),
-                 dict(mode="^", state="+", name="time.google.com", stratum=1, poll=6, reach="377", lastrx=40, offset=-1.4e-4, error=1.8e-3),
-                 dict(mode="^", state="-", name="ntp1.us.pool.example", stratum=2, poll=7, reach="376", lastrx=88, offset=9.0e-4, error=5e-3)],
+        sources=[dict(mode="#", state="*", name="GPS", stratum=0, poll=4, reach="377", lastrx=3, offset=off, error=1e-4,
+                      stats=dict(np=30, span=480, freq_ppm=0.004, skew_ppm=0.021, std_dev=9.5e-5)),
+                 dict(mode="^", state="+", name="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=21, offset=2.1e-4, error=2e-3,
+                      stats=dict(np=24, span=1536, freq_ppm=-0.113, skew_ppm=0.092, std_dev=3.1e-4)),
+                 dict(mode="^", state="+", name="time.google.com", stratum=1, poll=6, reach="377", lastrx=40, offset=-1.4e-4, error=1.8e-3,
+                      stats=dict(np=18, span=1210, freq_ppm=0.207, skew_ppm=0.145, std_dev=4.8e-4)),
+                 dict(mode="^", state="-", name="ntp1.us.pool.example", stratum=2, poll=7, reach="376", lastrx=88, offset=9.0e-4, error=5e-3,
+                      stats=dict(np=2, span=130, freq_ppm=0.0, skew_ppm=2000000.0, std_dev=1.2e-3))],
+        activity=dict(online=4, offline=0, burst_online=0, burst_offline=0, unresolved=1),
         server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0),
         clients=[dict(host=h, ntp=n, drops=0, last=l) for h, n, l in [("192.168.1.20", 8421, 31), ("192.168.1.31", 3302, 58), ("10.0.0.7", 118, 412)]])
     g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

@@ -16,7 +16,7 @@ It bundles three things, supervised by one tiny init script:
 - **Offset history chart** with 1h / 6h / 24h ranges, a min–max band so short spikes stay visible, gaps where data is missing, and a hover tooltip (time, offset, min/max, frequency). History is saved and survives restarts. No external libraries or CDN, so it works fully offline
 - **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
 - **Sky view**: a polar plot of every satellite by azimuth and elevation (north up, zenith at the centre, horizon at the rim), colored by constellation, with a table of constellation, PRN, elevation, azimuth, signal strength and whether each satellite is used in the fix
-- **Time sources table** with chrony's selection state (selected, combined, excluded, falseticker...)
+- **Time sources table** with chrony's selection state (selected, combined, excluded, falseticker...), plus per-source frequency, standard deviation and sample count, and a summary of how many sources are online, offline or still unresolved
 - **Clients table** with request/drop counts, and **editable client names** shown instead of IP addresses
 - **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
 - Self-healing: if gpsd, chronyd or the dashboard crashes, it is restarted after 3 seconds
@@ -53,6 +53,8 @@ docker logs -f homelab-ntp
 ```
 
 ## Using the dashboard
+
+**Reading the time sources table.** Beyond offset and error, each source shows chrony's regression statistics: *Frequency* is how fast the local clock runs relative to that source (hover for the frequency skew and the time span it was estimated over), *Std dev* is how scattered that source's offset samples are (smaller is steadier; a serial GPS without PPS is typically hundreds of microseconds, a good LAN or internet server tens), and *Samples* is how many measurements the estimate is based on. Chrony needs at least 3 samples before these numbers mean anything, so they show "–" until then. The header counts sources `online`, `offline` and `bursting`, and **`unresolved`**: sources whose hostname DNS hasn't resolved yet. Chrony keeps retrying, so a brief non-zero count at startup is normal; highlighted in orange, it means check DNS (see Troubleshooting).
 
 **Offset history.** Pick 1h, 6h or 24h above the chart; your choice is remembered in the browser. Hover (or touch and drag) to see the exact values. The line is the average offset and the shaded band is the min–max within each point, so a brief spike is still visible on the 24h view, where each point averages 3 minutes. A break in the line means no data was collected then (for example while the container was stopped or chrony was failing). The chart refreshes every 10 s (1h), 30 s (6h) or 60 s (24h); the Offset card above it updates every 2 s.
 
@@ -94,7 +96,7 @@ Set these under `environment:` in `docker-compose.yml`.
 
 History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 KB). It is held in memory and appended to `history.jsonl` in `DATA_DIR` once a minute and when the container stops, then compacted when the file reaches twice the retention. Writes are batched to be gentle on SD cards. If the process is killed abruptly rather than stopped, up to the last minute of samples is lost. Keep `./chrony-state` mounted (as in the compose file), or history starts empty whenever the container is recreated.
 
-`supervisor.py` starts gpsd, then chronyd, then the dashboard. The dashboard polls `chronyc -c` (tracking, sources, serverstats, clients) and reads gpsd's JSON stream directly, then serves a single static page plus a small JSON API.
+`supervisor.py` starts gpsd, then chronyd, then the dashboard. The dashboard polls `chronyc -c` (tracking, sources, sourcestats, activity, serverstats, clients) and reads gpsd's JSON stream directly, then serves a single static page plus a small JSON API.
 
 ### HTTP API
 
@@ -114,6 +116,8 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 **A red banner appears, the cards are dimmed and the status says "Stale data".** The dashboard is showing the last good numbers, but they are no longer current. The banner says why and for how long, for example `chronyc tracking failed: 506 Cannot talk to daemon (failing for 40s) · showing data from 40s ago`. If it reads `Can't reach the dashboard backend`, your browser can't reach the dashboard process itself (container stopped, wrong port, network). Backend errors are also written to `docker logs homelab-ntp`, once when they start and once when they recover.
 
 **The GPS card shows a "stale" tag and a `gpsd` line.** gpsd stopped sending updates or the connection dropped; the line shows the reason. The values below it are the last ones received.
+
+**Sources show as `unresolved`.** Chrony couldn't resolve the hostname of one or more `server` or `pool` entries, so it isn't polling them yet. It retries on its own, so wait a minute after startup. If the count stays above 0, test DNS from inside the container (`docker exec homelab-ntp nslookup time.cloudflare.com`), and check that the container can reach your DNS server. Note that a `pool` directive that resolves to fewer addresses than `maxsources` also leaves some slots unfilled; that is not an error.
 
 **The chart says "Collecting samples…".** Fewer than two history points exist for the selected range, which is normal for the first 20 seconds or so after a fresh start. If it persists with a working backend, check that `docker logs homelab-ntp` shows `history: loaded N samples`, and that `DATA_DIR` is writable.
 

@@ -51,11 +51,13 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .legend span{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 9px;border-radius:99px;background:var(--chip);color:var(--mute)}
 .legend i{width:9px;height:9px;border-radius:50%;display:inline-block}.legend b{color:var(--ink);font-weight:600}
 .sky{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
-.sky .plot{flex:0 1 400px;min-width:260px;width:100%}.sky .plot svg{width:100%;height:auto;display:block}
+.sky .skyl{flex:0 1 340px;min-width:260px;width:100%}
+.sky .plot{width:100%}.sky .plot svg{width:100%;height:auto;display:block}
 .sky .plot.dim{opacity:.45}
 .sky .tbl{flex:1 1 340px;max-height:400px;overflow:auto}
 .sky th{position:sticky;top:0;background:var(--card)}
-.sky .tbl td,.sky .tbl th{padding:8px 6px}
+.sky .tbl td,.sky .tbl th{padding:7px 5px;font-size:13px}
+.unres{color:var(--warn);font-weight:600}
 @media(max-width:600px){.sky .tbl td,.sky .tbl th{padding:7px 4px;font-size:13px}.cdot{margin-right:5px}}
 .sky .cap{color:var(--mute);font-size:12px;text-align:center;margin-top:6px}
 .cdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}
@@ -95,18 +97,18 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
   <div class="card c3"><div class="lbl">NTP requests served</div><div class="big" id="hits">–</div><div class="sub" id="drops"></div></div>
   <div class="card c3"><div class="lbl">Stratum</div><div class="big" id="stratum">–</div><div class="sub" id="ref"></div></div>
 
-  <div class="card c5"><div class="lbl">GPS <span id="fix"></span></div>
+  <div class="card c4"><div class="lbl">GPS <span id="fix"></span></div>
     <div class="kv" id="gps"></div>
     <div class="legend" id="cons"></div>
     <div class="sats" id="sats" style="margin-bottom:18px"></div></div>
-  <div class="card c7"><div class="lbl">Time sources</div><div class="tbl"><table>
-    <thead><tr><th>State</th><th>Source</th><th>Stratum</th><th>Reach</th><th>Last rx</th><th>Offset</th><th>± Error</th></tr></thead>
-    <tbody id="src"></tbody></table></div></div>
-
-  <div class="card c12"><div class="lbl">Sky view <span id="skyn"></span></div>
-    <div class="sky"><div><div class="plot" id="plot"></div><div class="cap" id="skycap"></div></div>
+  <div class="card c8"><div class="lbl">Sky view <span id="skyn"></span></div>
+    <div class="sky"><div class="skyl"><div class="plot" id="plot"></div><div class="cap" id="skycap"></div></div>
       <div class="tbl"><table><thead><tr><th>Constellation</th><th>PRN</th><th>Elev</th><th>Azim</th><th title="Signal strength, dB-Hz">SNR</th><th>In fix</th></tr></thead>
       <tbody id="sat"></tbody></table></div></div></div>
+
+  <div class="card c12"><div class="lbl">Time sources <span id="act"></span></div><div class="tbl"><table>
+    <thead><tr><th>State</th><th>Source</th><th>Stratum</th><th>Reach</th><th>Last rx</th><th>Offset</th><th>± Error</th><th title="Estimated frequency offset of the local clock relative to this source (hover a value for skew and span)">Frequency</th><th title="Standard deviation of the offset samples">Std dev</th><th title="Samples kept for the regression; at least 3 are needed for stats">Samples</th></tr></thead>
+    <tbody id="src"></tbody></table></div></div>
 
   <div class="card c12"><div class="lbl">Clients <span id="cn"></span></div><div class="tbl"><table>
     <thead><tr><th>Client</th><th>NTP requests</th><th>Dropped</th><th>Last seen</th></tr></thead>
@@ -172,7 +174,10 @@ function render(d){
     if(x.state==='?'){const none=/^0+$/.test(x.reach);
       if(none){n='no response';k='bad';tip='No replies received (reach 0): check DNS, firewall and outbound UDP 123'}
       else{n='pending';k='';tip='Replies are arriving, but chrony needs at least 3 good samples, or recent ones failed its quality tests'}}
-    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx==null?'–':x.lastrx+'s'}</td><td>${never?'–':dstr(x.offset)}</td><td>${never||x.error==null?'–':dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
+    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx==null?'–':x.lastrx+'s'}</td><td>${never?'–':dstr(x.offset)}</td><td>${never||x.error==null?'–':dstr(x.error)}</td>${statCells(x.stats)}</tr>`}).join('')||'<tr><td colspan=10 class="empty">No sources</td></tr>';
+  const a=c.activity||{};
+  $('act').innerHTML=a.online==null?'':`${a.online} online · ${a.offline} offline`+(a.burst_online+a.burst_offline>0?` · ${a.burst_online+a.burst_offline} bursting`:'')
+    +` · <span class="${a.unresolved?'unres':''}" title="Sources whose hostname DNS has not resolved yet. Chrony keeps retrying; if this stays above 0, check DNS from the container.">${a.unresolved} unresolved</span>`;
   last=d;names=d.names||{};renderClients();
 }
 
@@ -198,6 +203,12 @@ function renderSky(g,dim){
   $('plot').innerHTML=v+'</svg>';
   $('skycap').textContent='Filled = used in fix · outline = seen only · size = signal strength'+(sats.length>pos.length?` · ${sats.length-pos.length} without position`:'');
   $('sat').innerHTML=[...sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||a.prn-b.prn).map(x=>`<tr><td><span class="cdot" style="background:${gcol(x.gnss)}"></span>${esc(x.gnss_name||'Unknown')}</td><td>${x.prn}</td><td>${x.el==null?'–':Math.round(x.el)+'°'}</td><td>${x.az==null?'–':Math.round(x.az)+'°'}</td><td>${x.snr||'–'}</td><td>${x.used?'✓':''}</td></tr>`).join('');
+}
+// chrony needs at least 3 samples before its frequency/std-dev estimates mean anything
+function statCells(st){
+  if(!st)return'<td>–</td><td>–</td><td>–</td>';
+  const ok=st.np>=3;
+  return `<td title="${ok?`skew ±${st.skew_ppm.toFixed(3)} ppm · over ${span(st.span)}`:'Not enough samples yet'}">${ok?(st.freq_ppm>=0?'+':'')+st.freq_ppm.toFixed(3)+' ppm':'–'}</td><td>${ok?dstr(st.std_dev):'–'}</td><td>${st.np}</td>`;
 }
 function renderClients(){
   if(editing!==null||!last)return;           // don't clobber the input while typing

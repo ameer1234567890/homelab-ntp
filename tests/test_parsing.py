@@ -74,19 +74,21 @@ class Helpers(unittest.TestCase):
         with mock.patch("subprocess.run", return_value=fail), self.assertRaisesRegex(RuntimeError, "tracking failed: 506 Cannot talk"): app.chronyc("tracking")
         with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("chronyc", 5)), self.assertRaisesRegex(RuntimeError, "timed out"): app.chronyc("sources")
 
+def fake_chronyc(cmds):
+    def run(*a, numeric=False):
+        if isinstance(cmds[a[0]], Exception): raise cmds[a[0]]
+        return rows(*cmds[a[0]])
+    return mock.patch.object(app, "chronyc", side_effect=run)
+
 class ReadChrony(unittest.TestCase):
-    def fake(self, cmds):
-        def run(*a, numeric=False): 
-            if isinstance(cmds[a[0]], Exception): raise cmds[a[0]]
-            return rows(*cmds[a[0]])
-        return mock.patch.object(app, "chronyc", side_effect=run)
+    fake = staticmethod(fake_chronyc)
     def test_optional_commands_degrade_to_warnings(self):
-        with self.fake({"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0"], "serverstats": RuntimeError("chronyc serverstats failed: 507 Not authorised"), "clients": ["bad"]}):
+        with self.fake({"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0"], "serverstats": RuntimeError("chronyc serverstats failed: 507 Not authorised"), "clients": ["bad"], "sourcestats": [], "activity": ["1,0,0,0,0"]}):
             out = app.read_chrony()
         self.assertEqual(out["tracking"]["stratum"], 1); self.assertEqual(out["server"], {}); self.assertEqual(out["clients"], [])
         self.assertEqual(len(out["warnings"]), 2)
     def test_essential_failure_aborts(self):
-        with self.fake({"tracking": ["a,b"], "sources": [], "serverstats": [], "clients": []}), self.assertRaises(ParseError): app.read_chrony()
+        with self.fake({"tracking": ["a,b"], "sources": [], "serverstats": [], "clients": [], "sourcestats": [], "activity": []}), self.assertRaises(ParseError): app.read_chrony()
 
 class Poller(unittest.TestCase):
     def setUp(self):
@@ -135,5 +137,43 @@ class SkyAngles(unittest.TestCase):
         g = app.gps_snapshot(); app.gps.clear()
         self.assertEqual([(x["prn"], x["el"], x["az"]) for x in g["sats"]], [(5, 30.0, 100.0), (6, None, None), (7, None, None)])
         self.assertEqual(g["seen"], 3)
+
+class SourceStats(unittest.TestCase):
+    GOOD = ["GPS,30,12,480,0.004,0.021,-0.000002,0.000095", "time.google.com,18,9,1210,0.207,0.145,0.0001,0.00048"]
+    def test_ok_keyed_by_name(self):
+        st, w = app.parse_sourcestats(rows(*self.GOOD)); self.assertEqual(w, [])
+        g = st["GPS"]; self.assertEqual((g["np"], g["span"]), (30, 480))
+        self.assertAlmostEqual(g["freq_ppm"], 0.004); self.assertAlmostEqual(g["skew_ppm"], 0.021); self.assertAlmostEqual(g["std_dev"], 95e-6)
+    def test_extra_columns_ignored(self): self.assertIn("x", app.parse_sourcestats(rows(self.GOOD[0].replace("GPS", "x") + ",9,9"))[0])
+    def test_bad_rows_skipped_and_reported(self):
+        st, w = app.parse_sourcestats(rows(self.GOOD[0], "short,1,2", "bad,3,1,10,oops,0,0,0", "nan,3,1,10,nan,0,0,0"))
+        self.assertEqual(list(st), ["GPS"]); self.assertEqual(len(w), 3)
+        self.assertTrue(any("expected at least 8" in x for x in w)); self.assertTrue(any("frequency" in x and "not a number" in x for x in w))
+    def test_empty_is_fine(self): self.assertEqual(app.parse_sourcestats([]), ({}, []))
+
+class Activity(unittest.TestCase):
+    def test_ok(self): self.assertEqual(app.parse_activity(rows("4,1,0,2,3")), dict(online=4, offline=1, burst_online=0, burst_offline=2, unresolved=3))
+    def test_short(self):
+        with self.assertRaisesRegex(ParseError, "expected at least 5 columns, got 2"): app.parse_activity(rows("1,2"))
+    def test_not_a_number(self):
+        with self.assertRaisesRegex(ParseError, r"column 5 \(unresolved\)"): app.parse_activity(rows("1,2,3,4,x"))
+    def test_empty(self):
+        with self.assertRaisesRegex(ParseError, "empty output"): app.parse_activity([])
+
+class ReadChronyExtras(unittest.TestCase):
+    fake = staticmethod(fake_chronyc)
+    BASE = {"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0", "^,+,time.google.com,1,6,377,4,0,0,0", "^,?,new.example,2,6,0,4294967295,0,0,0"],
+            "serverstats": ["1,0,0,0"], "clients": []}
+    def test_stats_joined_by_name_and_missing_is_none(self):
+        cmds = {**self.BASE, "sourcestats": ["GPS,30,12,480,0.004,0.021,0,0.000095"], "activity": ["2,0,0,0,1"]}
+        with self.fake(cmds): out = app.read_chrony()
+        by = {s["name"]: s for s in out["sources"]}
+        self.assertEqual(by["GPS"]["stats"]["np"], 30); self.assertIsNone(by["time.google.com"]["stats"]); self.assertIsNone(by["new.example"]["stats"])
+        self.assertEqual(out["activity"]["unresolved"], 1); self.assertEqual(out["warnings"], [])
+    def test_sourcestats_and_activity_failures_degrade_to_warnings(self):
+        cmds = {**self.BASE, "sourcestats": RuntimeError("chronyc sourcestats failed: 507 Not authorised"), "activity": ["1,2"]}
+        with self.fake(cmds): out = app.read_chrony()
+        self.assertEqual(out["tracking"]["stratum"], 1); self.assertEqual(out["activity"], {})
+        self.assertTrue(all(s["stats"] is None for s in out["sources"])); self.assertEqual(len(out["warnings"]), 2)
 
 if __name__ == "__main__": unittest.main()
