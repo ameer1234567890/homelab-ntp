@@ -88,4 +88,39 @@ class ReadChrony(unittest.TestCase):
     def test_essential_failure_aborts(self):
         with self.fake({"tracking": ["a,b"], "sources": [], "serverstats": [], "clients": []}), self.assertRaises(ParseError): app.read_chrony()
 
+class Poller(unittest.TestCase):
+    def setUp(self):
+        app.state.update(error=None, error_since=None, updated=0, chrony={}, gps={})
+        self.demo = mock.patch.object(app, "DEMO", False); self.demo.start()
+        self.miss = mock.patch.object(app, "CHRONYC_MISSING", False); self.miss.start()
+        self.log = mock.patch.object(app, "log"); self.logged = self.log.start()
+    def tearDown(self): mock.patch.stopall()
+    GOOD = {"tracking": {"offset": 1e-6, "freq_ppm": 1.0}}
+    def test_failure_sets_error_and_keeps_last_good_data(self):
+        with mock.patch.object(app, "read_chrony", return_value=self.GOOD), mock.patch.object(app, "gps_snapshot", return_value={}):
+            app.poll_once()
+        good_at = app.state["updated"]; self.assertIsNone(app.state["error"])
+        with mock.patch.object(app, "read_chrony", side_effect=RuntimeError("boom")):
+            app.poll_once()
+        self.assertEqual(app.state["error"], "boom"); self.assertEqual(app.state["updated"], good_at)
+        self.assertEqual(app.state["chrony"], self.GOOD)       # last good data retained, but flagged by the error
+    def test_error_since_is_stable_and_logged_once_then_recovery_logged(self):
+        with mock.patch.object(app, "read_chrony", side_effect=RuntimeError("boom")):
+            app.poll_once(); since = app.state["error_since"]; app.poll_once(); app.poll_once()
+        self.assertEqual(app.state["error_since"], since)
+        self.assertEqual(sum("ERROR: boom" in c.args[0] for c in self.logged.call_args_list), 1)
+        with mock.patch.object(app, "read_chrony", return_value=self.GOOD), mock.patch.object(app, "gps_snapshot", return_value={}):
+            app.poll_once()
+        self.assertIsNone(app.state["error"]); self.assertIsNone(app.state["error_since"])
+        self.assertTrue(any("recovered" in c.args[0] for c in self.logged.call_args_list))
+    def test_empty_exception_message_still_reported(self):
+        with mock.patch.object(app, "read_chrony", side_effect=KeyError()): app.poll_once()
+        self.assertEqual(app.state["error"], "KeyError")
+    def test_chronyc_missing(self):
+        with mock.patch.object(app, "CHRONYC_MISSING", True): app.poll_once()
+        self.assertIn("chronyc not found", app.state["error"])
+    def test_gps_snapshot_reports_error_after_data(self):
+        app.gps.clear(); app.gps.update(tpv={"mode": 3}, seen=app.time.time() - 40, error="cannot read from gpsd")
+        g = app.gps_snapshot(); self.assertEqual(g["error"], "cannot read from gpsd"); self.assertGreater(g["age"], 30); app.gps.clear()
+
 if __name__ == "__main__": unittest.main()

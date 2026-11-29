@@ -103,6 +103,10 @@ Set these under `environment:` in `docker-compose.yml`.
 
 **A red error banner appears and the cards are empty.** The backend couldn't get data from chrony. The banner shows the reason, for example `chronyc not found on PATH` (chrony isn't installed) or chronyc's own message such as `Cannot talk to daemon` (chronyd isn't running yet or crashed). Check `docker logs homelab-ntp` for chronyd errors, and verify chrony is present with `docker exec homelab-ntp which chronyc`.
 
+**A red banner appears, the cards are dimmed and the status says "Stale data".** The dashboard is showing the last good numbers, but they are no longer current. The banner says why and for how long, for example `chronyc tracking failed: 506 Cannot talk to daemon (failing for 40s) · showing data from 40s ago`. If it reads `Can't reach the dashboard backend`, your browser can't reach the dashboard process itself (container stopped, wrong port, network). Backend errors are also written to `docker logs homelab-ntp`, once when they start and once when they recover.
+
+**The GPS card shows a "stale" tag and a `gpsd` line.** gpsd stopped sending updates or the connection dropped; the line shows the reason. The values below it are the last ones received.
+
 **A yellow warning banner appears.** chronyc returned output the dashboard couldn't fully understand, for example a row with the wrong number of columns. Essential data (tracking, sources) failing stops the update and shows a red error; problems with optional data (server stats, clients) or with single rows are skipped and listed in the yellow banner, and everything else keeps working. The message names the command and column. When reporting a problem, include it along with the chrony version printed at the top of `docker logs homelab-ntp`.
 
 **GPS shows "offline" or "waiting for gpsd".** Check that the device is passed through and the right path is used (`docker exec homelab-ntp ls -l /dev/ttyACM0`), and look for gpsd errors in the logs.

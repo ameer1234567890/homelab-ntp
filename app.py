@@ -18,6 +18,8 @@ state = {"chrony": {}, "gps": {}, "updated": 0, "demo": DEMO}
 history = deque(maxlen=2000)  # one point per POLL
 lock = threading.Lock()
 
+def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
+
 # ---- chrony output parsing -------------------------------------------------
 # `chronyc -c` prints header-less CSV, so columns are positional. Each parser below checks the
 # column count and every value it uses, and raises ParseError with a specific message instead of
@@ -164,6 +166,7 @@ def gps_loop():
     while True:
         try:
             with socket.create_connection(GPSD, timeout=5) as s:
+                if gps.pop("error", None): log("gpsd: reconnected")
                 s.sendall(b'?WATCH={"enable":true,"json":true};\n')
                 s.settimeout(30)
                 buf = b""
@@ -179,19 +182,24 @@ def gps_loop():
                         if c == "TPV": gps["tpv"] = m; gps["seen"] = time.time()
                         elif c == "SKY" and "satellites" in m: gps["sky"] = m
                         elif c == "DEVICES": gps["devices"] = m.get("devices", [])
+            msg = "gpsd closed the connection"   # reached only when recv() returned b""
+            if gps.get("error") != msg: log("gpsd: " + msg)
+            gps["error"] = msg
         except Exception as e:
-            gps["error"] = str(e)
+            msg = f"cannot read from gpsd at {GPSD[0]}:{GPSD[1]}: {e}"
+            if gps.get("error") != msg: log("gpsd: " + msg)
+            gps["error"] = msg
         time.sleep(3)
 
 def gps_snapshot():
-    if "tpv" not in gps: return {"connected": False, "error": gps.get("error", "waiting for gpsd")}
+    if "tpv" not in gps: return {"connected": False, "error": gps.get("error", "waiting for data from gpsd")}
     t, sky = gps["tpv"], gps.get("sky", {})
     sats = [dict(prn=s.get("PRN"), el=s.get("el"), az=s.get("az"), snr=s.get("ss", 0), used=bool(s.get("used")),
                  gnss=gnss_id(s), gnss_name=GNSS.get(gnss_id(s), "Unknown")) for s in sky.get("satellites", [])]
     return clean(dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
         speed=t.get("speed"), time=t.get("time"), epx=t.get("epx"), epy=t.get("epy"), ept=t.get("ept"),
         hdop=sky.get("hdop"), pdop=sky.get("pdop"), used=sum(s["used"] for s in sats), seen=len(sats),
-        sats=sats, age=time.time() - gps.get("seen", 0)))
+        sats=sats, age=time.time() - gps.get("seen", 0), error=gps.get("error")))
 
 # ---- demo data ----
 def demo():
@@ -212,20 +220,29 @@ def demo():
              epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4)
     return ch, g
 
+def set_error(msg):
+    """Record a backend error (keeps the time it started) and log it once per distinct message."""
+    with lock:
+        if state.get("error") != msg: log("ERROR: " + msg)
+        if not state.get("error"): state["error_since"] = time.time()
+        state["error"] = msg
+
+def poll_once():
+    if CHRONYC_MISSING:
+        return set_error("chronyc not found on PATH. Install chrony, or set DEMO=1 to preview the UI with fake data.")
+    try:
+        ch, g = demo() if DEMO else (read_chrony(), gps_snapshot())
+    except Exception as e:
+        return set_error(str(e) or e.__class__.__name__)
+    with lock:
+        if state.get("error"): log(f"recovered after {time.time() - state['error_since']:.0f}s")
+        state.update(chrony=ch, gps=g, updated=time.time(), error=None, error_since=None)
+        tr = ch["tracking"]
+        history.append([round(time.time(), 1), tr["offset"] * 1e6, tr["freq_ppm"]])
+
 def poller():
-    n = 0
     while True:
-        if CHRONYC_MISSING:
-            with lock: state["error"] = "chronyc not found on PATH. Install chrony, or set DEMO=1 to preview the UI with fake data."
-            time.sleep(POLL); continue
-        try:
-            ch, g = demo() if DEMO else (read_chrony(), gps_snapshot())
-            with lock:
-                state.update(chrony=ch, gps=g, updated=time.time(), error=None)
-                tr = ch["tracking"]
-                history.append([round(time.time(), 1), tr["offset"] * 1e6, tr["freq_ppm"]])
-        except Exception as e:
-            with lock: state["error"] = str(e)
+        poll_once()
         time.sleep(POLL)
 
 class H(BaseHTTPRequestHandler):
@@ -261,6 +278,12 @@ class H(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError) as e:
             self.send(400, json.dumps({"error": str(e)}).encode(), "application/json")
     def do_GET(self):
+        try: self.route_get()
+        except Exception as e:
+            log(f"GET {self.path} failed: {e!r}")
+            try: self.send(500, json.dumps({"error": f"internal error: {e}"}).encode(), "application/json")
+            except OSError: pass
+    def route_get(self):
         p = self.path.split("?")[0]
         if p == "/api/status":
             with lock: body = json.dumps({**state, "history": list(history)[-600:], "names": dict(names)}).encode()

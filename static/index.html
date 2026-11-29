@@ -49,6 +49,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .ned button{font:inherit;border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:8px;padding:3px 10px;cursor:pointer}
 .sats div i{position:absolute;bottom:-16px;left:50%;transform:translateX(-50%);font-size:9px;color:var(--mute);font-style:normal}
 .empty{color:var(--mute);padding:10px 0}
+.grid.stale .card{opacity:.5;transition:opacity .2s}
 .banner.warn{background:color-mix(in srgb,var(--warn) 14%,var(--card));border-color:var(--warn)}
 .banner{background:color-mix(in srgb,var(--bad) 14%,var(--card));border:1px solid var(--bad);color:var(--ink);border-radius:12px;padding:10px 14px;margin-bottom:14px}
 </style>
@@ -102,26 +103,26 @@ const css=n=>getComputedStyle(root).getPropertyValue(n).trim();
 function dur(s){const a=Math.abs(s);if(a<1e-6)return[(s*1e9).toFixed(0),'ns'];if(a<1e-3)return[(s*1e6).toFixed(2),'µs'];if(a<1)return[(s*1e3).toFixed(3),'ms'];return[s.toFixed(3),'s']}
 const dstr=s=>dur(s).join(' ');
 const num=n=>Number(n||0).toLocaleString();
-let hist=[],last=null,names={},editing=null;
+let hist=[],last=null,names={},editing=null,status=null,connErr=null,stale=false;
 const GN={0:['GPS','#3b82f6'],1:['SBAS','#a855f7'],2:['Galileo','#10b981'],3:['BeiDou','#f59e0b'],4:['IMES','#64748b'],5:['QZSS','#ec4899'],6:['GLONASS','#ef4444'],7:['NavIC','#14b8a6']};
 const gcol=g=>(GN[g]||[0,'#94a3b8'])[1];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 function row(k,v){return `<span>${k}</span><span>${v}</span>`}
-function ago(s){return s<90?s+'s ago':s<5400?Math.round(s/60)+'m ago':Math.round(s/3600)+'h ago'}
+const span=s=>s<90?Math.round(s)+'s':s<5400?Math.round(s/60)+'m':Math.round(s/3600)+'h';
+function ago(s){return span(s)+' ago'}
 const SRC_TAG={'*':['selected','sel'],'+':['combined','cmb'],'-':['excluded',''],'?':['unreachable','bad'],'x':['falseticker','bad'],'~':['too variable','bad']};
 
 function render(d){
   const c=d.chrony||{},t=c.tracking,g=d.gps||{};
   $('demo').hidden=!d.demo;
-  const age=Date.now()/1000-d.updated, ok=!d.error&&age<10;
-  $('live').className='dot '+(ok?'ok':'bad');$('liveTxt').textContent=ok?'live':(d.error?'backend error':'stale');
+  status=d;applyStatus();
   const w=(c.warnings||[]);$('warn').hidden=!w.length;$('warn').textContent=w.length?'⚠ '+w.slice(0,3).join(' · ')+(w.length>3?` (+${w.length-3} more)`:''):'';
-  $('err').hidden=!d.error;$('err').textContent=d.error?'⚠ '+d.error:'';
   if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
+  const upd=Math.round(Date.now()/1000-d.updated);
   const off=Math.abs(t.offset), good=t.leap==='Normal'&&off<1e-3, warn=off<0.1;
-  $('health').innerHTML=`<span style="color:var(--${good?'ok':warn?'warn':'bad'})">${good?'Synchronised':warn?'Drifting':'Out of sync'}</span>`;
-  $('healthSub').textContent=`Updated every ${t.interval.toFixed(0)}s · RMS ${dstr(t.rms)}`;
+  $('health').innerHTML=stale?`<span style="color:var(--mute)">Stale data</span>`:`<span style="color:var(--${good?'ok':warn?'warn':'bad'})">${good?'Synchronised':warn?'Drifting':'Out of sync'}</span>`;
+  $('healthSub').textContent=stale?`Last good update ${ago(upd)} · not current`:`Updated every ${t.interval.toFixed(0)}s · RMS ${dstr(t.rms)}`;
   $('leap').textContent=t.leap||'';
   $('trk').innerHTML=row('Reference',t.refid)+row('Last offset',dstr(t.last_offset))+row('Root delay',dstr(t.root_delay))+row('Root dispersion',dstr(t.root_disp));
   const [ov,ou]=dur(t.offset);$('offset').innerHTML=`${t.offset>=0?'+':''}${ov}<small>${ou}</small>`;
@@ -133,20 +134,21 @@ function render(d){
   const modes=['no data','no fix','2D fix','3D fix'];
   if(!g.connected){$('fix').textContent='offline';$('gps').innerHTML=`<div class="empty">${g.error||'no gpsd data'}</div>`;$('sats').innerHTML=''}
   else{
-    $('fix').innerHTML=`<span class="tag ${g.mode>=2?'sel':'bad'}">${modes[g.mode]||'?'}</span>`;
+    const gstale=g.age>15||!!g.error;
+    $('fix').innerHTML=gstale?`<span class="tag bad">stale</span>`:`<span class="tag ${g.mode>=2?'sel':'bad'}">${modes[g.mode]||'?'}</span>`;
     const p=(v,d=1,u='')=>v==null?'–':v.toFixed(d)+u;
-    $('gps').innerHTML=row('Satellites',`${g.used} used / ${g.seen} seen`)+row('Position',g.lat==null?'–':`${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}`)+
+    $('gps').innerHTML=(gstale?row('gpsd',`<span style="color:var(--warn)">${esc(g.error||'no updates for '+span(g.age))}</span>`):'')+row('Satellites',`${g.used} used / ${g.seen} seen`)+row('Position',g.lat==null?'–':`${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}`)+
       row('Altitude',p(g.alt,1,' m'))+row('HDOP / PDOP',`${p(g.hdop,2)} / ${p(g.pdop,2)}`)+row('Est. time error',g.ept==null?'–':dstr(g.ept))+row('GPS time',g.time?g.time.replace('T',' ').replace(/\..*|Z/,'')+' UTC':'–');
     const by={};g.sats.forEach(x=>{const k=x.gnss==null?-1:x.gnss;(by[k]=by[k]||{n:x.gnss_name||'Unknown',u:0,t:0}).t++;by[k].u+=x.used?1:0});
     $('cons').innerHTML=Object.entries(by).sort((a,b)=>b[1].t-a[1].t).map(([k,v])=>`<span><i style="background:${gcol(+k)}"></i>${v.n} <b>${v.u}/${v.t}</b></span>`).join('');
     $('sats').innerHTML=[...g.sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||b.snr-a.snr).slice(0,28).map(x=>`<div style="height:${Math.max(4,Math.min(100,x.snr*2))}%;background:${gcol(x.gnss)};opacity:${x.used?1:.35}" title="${x.gnss_name} ${x.prn} · ${x.snr} dB-Hz · ${x.used?'used in fix':'not used'}"><i>${x.prn}</i></div>`).join('');
   }
   // sources
-  $('src').innerHTML=(c.sources||[]).map(x=>{let [n,k]=SRC_TAG[x.state]||[x.state,''],tip='';
+  $('src').innerHTML=(c.sources||[]).map(x=>{const never=/^0+$/.test(x.reach);let [n,k]=SRC_TAG[x.state]||[x.state,''],tip='';
     if(x.state==='?'){const none=/^0+$/.test(x.reach);
       if(none){n='no response';k='bad';tip='No replies received (reach 0): check DNS, firewall and outbound UDP 123'}
       else{n='pending';k='';tip='Replies are arriving, but chrony needs at least 3 good samples, or recent ones failed its quality tests'}}
-    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx==null?'–':x.lastrx+'s'}</td><td>${dstr(x.offset)}</td><td>${x.error==null?'–':dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
+    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx==null?'–':x.lastrx+'s'}</td><td>${never?'–':dstr(x.offset)}</td><td>${never||x.error==null?'–':dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
   last=d;names=d.names||{};renderClients();
   hist=d.history||[];draw();
 }
@@ -184,9 +186,27 @@ function draw(){
 }
 addEventListener('resize',draw);
 
+function applyStatus(){
+  const d=status,now=Date.now()/1000;let msg='',pill=['ok','live'];stale=false;
+  if(connErr){msg=`Can't reach the dashboard backend (${connErr}). Retrying…`;pill=['bad','offline'];stale=true}
+  else if(d){
+    const age=d.updated?now-d.updated:null;
+    if(d.error){msg=d.error+(d.error_since?` (failing for ${span(now-d.error_since)})`:'');pill=['bad','backend error'];stale=!!d.updated;
+      if(d.updated)msg+=` · showing data from ${ago(age)}`}
+    else if(age!==null&&age>10){msg=`No fresh data from the backend for ${span(age)}`;pill=['warn','stale'];stale=true}
+  }
+  $('err').hidden=!msg;$('err').textContent=msg?'⚠ '+msg:'';
+  $('live').className='dot '+pill[0];$('liveTxt').textContent=pill[1];
+  document.querySelector('.grid').classList.toggle('stale',stale);
+}
 async function tick(){
-  try{const r=await fetch('/api/status',{cache:'no-store'});render(await r.json())}
-  catch(e){$('live').className='dot bad';$('liveTxt').textContent='offline'}
+  try{
+    const r=await fetch('/api/status',{cache:'no-store'});
+    let d=null;try{d=await r.json()}catch(e){}
+    if(!r.ok)throw new Error((d&&d.error)||'HTTP '+r.status);
+    if(!d||typeof d!=='object')throw new Error('invalid response');
+    connErr=null;render(d);
+  }catch(e){connErr=e.message||String(e);applyStatus();if(status)render(status)}
 }
 tick();setInterval(tick,2000);
 </script>
