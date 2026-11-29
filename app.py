@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """homelab-ntp - stdlib-only backend for chrony + gpsd. Set DEMO=1 for fake data."""
-import json, math, os, random, re, shutil, socket, subprocess, sys, threading, time
+import json, math, os, random, re, shutil, signal, socket, subprocess, sys, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
@@ -15,7 +15,6 @@ CHRONYC_MISSING = not DEMO and not shutil.which("chronyc")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 state = {"chrony": {}, "gps": {}, "updated": 0, "demo": DEMO}
-history = deque(maxlen=2000)  # one point per POLL
 lock = threading.Lock()
 
 def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
@@ -149,6 +148,94 @@ def set_name(host, name):
         os.replace(tmp, NAMES_FILE)
         return dict(names)
 
+# ---- offset history: down-sampled, persisted ----
+def _env_num(name, default):
+    try: return max(1, int(float(os.environ.get(name, default))))
+    except ValueError: return default
+HISTORY_INTERVAL = _env_num("HISTORY_INTERVAL", 10)               # seconds per stored sample
+HISTORY_PERSIST = os.environ.get("HISTORY_PERSIST", "1") != "0"
+HIST_RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600}
+RETENTION = max(HIST_RANGES.values())
+
+class History:
+    """One sample per `interval` s: (t, mean_us, min_us, max_us, mean_ppm); the min/max keep short spikes visible
+    after averaging. Persisted as JSON lines: appended in batches (flush()), rewritten when it grows 2x past retention."""
+    def __init__(self, path, interval, retention=RETENTION):
+        self.path, self.interval, self.retention = path, interval, retention
+        self.samples, self.pending, self.file_lines, self.acc = deque(), [], 0, None
+        self.lock = threading.Lock()
+
+    def load(self, now=None):
+        now, keep, bad = now or time.time(), [], 0
+        if self.path:
+            try:
+                with open(self.path) as fh:
+                    for line in fh:
+                        self.file_lines += 1
+                        try:
+                            r = json.loads(line)
+                            if not (isinstance(r, list) and len(r) == 5 and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in r)): raise ValueError
+                        except ValueError: bad += 1; continue
+                        if r[0] >= now - self.retention: keep.append(tuple(r))
+            except OSError: pass
+        if bad: log(f"history: ignored {bad} unreadable line(s) in {self.path}")
+        keep.sort(); self.samples.extend(keep)
+        return len(keep)
+
+    def add(self, t, off_us, ppm):
+        with self.lock:
+            if self.acc and t - self.acc[0] >= self.interval: self._finish()
+            if self.acc is None: self.acc = [t, 0, 0.0, off_us, off_us, 0.0, 0.0]   # start, n, sum_off, lo, hi, sum_ppm, sum_t
+            a = self.acc; a[1] += 1; a[2] += off_us; a[3] = min(a[3], off_us); a[4] = max(a[4], off_us); a[5] += ppm; a[6] += t
+
+    def _finish(self):                                      # caller holds the lock
+        a, self.acc = self.acc, None
+        if not a or not a[1]: return
+        smp = (round(a[6] / a[1], 1), round(a[2] / a[1], 3), round(a[3], 3), round(a[4], 3), round(a[5] / a[1], 4))
+        self.samples.append(smp); self.pending.append(smp)
+        while self.samples and self.samples[0][0] < smp[0] - self.retention: self.samples.popleft()
+
+    def _lines(self, rows): return "".join(json.dumps(list(r), separators=(",", ":")) + "\n" for r in rows)
+
+    def flush(self):
+        with self.lock: self._flush()
+
+    def _flush(self):
+        if not self.path: self.pending.clear(); return
+        try:
+            if self.file_lines + len(self.pending) > 2 * max(1, int(self.retention / self.interval)):
+                tmp = self.path + ".tmp"
+                with open(tmp, "w") as fh: fh.write(self._lines(self.samples))
+                os.replace(tmp, self.path); self.file_lines = len(self.samples)
+            elif self.pending:
+                with open(self.path, "a") as fh: fh.write(self._lines(self.pending))
+                self.file_lines += len(self.pending)
+            self.pending.clear()
+        except OSError as e:
+            log(f"history: cannot write {self.path}: {e}")
+            del self.pending[:-5000]                         # never grow without bound if the disk is unwritable
+
+    def close(self):
+        with self.lock: self._finish(); self._flush()
+
+    def query(self, span, max_points=500, now=None):
+        """Samples of the last `span` s, averaged into buckets so at most ~max_points are returned."""
+        now = now or time.time()
+        bucket = max(self.interval, math.ceil(span / max_points / self.interval) * self.interval)
+        with self.lock: rows = [r for r in self.samples if r[0] >= now - span]
+        out, cur = [], None
+        def emit(c): out.append([round(c[6] / c[1], 1), round(c[2] / c[1], 3), c[3], c[4], round(c[5] / c[1], 4)])
+        for t, m, lo, hi, f in rows:
+            k = int(t // bucket)
+            if cur and cur[0] == k: cur[1] += 1; cur[2] += m; cur[3] = min(cur[3], lo); cur[4] = max(cur[4], hi); cur[5] += f; cur[6] += t
+            else:
+                if cur: emit(cur)
+                cur = [k, 1, m, lo, hi, f, t]
+        if cur: emit(cur)
+        return dict(span=span, now=round(now, 1), interval=self.interval, bucket=bucket, points=out)
+
+HISTORY = History(os.path.join(_data_dir(), "history.jsonl") if HISTORY_PERSIST and not DEMO else None, HISTORY_INTERVAL)
+
 # ---- GNSS constellation names ----
 GNSS = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 4: "IMES", 5: "QZSS", 6: "GLONASS", 7: "NavIC"}
 def gnss_id(sat):
@@ -206,14 +293,23 @@ def gps_snapshot():
         sats=sats, age=time.time() - gps.get("seen", 0), error=gps.get("error")))
 
 # ---- demo data ----
+def demo_offset(t): return 2.2e-6 * math.sin(t / 40) + 1.5e-6 * math.sin(t / 7200) + random.gauss(0, 4e-7)
+def demo_freq(t): return -4.213 + 0.01 * math.sin(t / 40) + 0.05 * math.sin(t / 9000)
+
+def seed_demo_history(h, now=None):
+    now = now or time.time()
+    for i in range(int(RETENTION / h.interval), 0, -1):
+        t = now - i * h.interval; off = demo_offset(t) * 1e6
+        h.samples.append((round(t, 1), round(off, 3), round(off - 0.35, 3), round(off + 0.35, 3), round(demo_freq(t), 4)))
+
 def demo():
     t = time.time(); ph = t / 40
-    off = 2.2e-6 * math.sin(ph) + random.gauss(0, 4e-7)
+    off = demo_offset(t)
     mix = [0] * 6 + [2] * 4 + [6] * 3 + [3] * 3 + [1]
     sats = [dict(prn=i + 1, el=round(max(5, min(88, random.Random(i).randint(10, 80) + 6 * math.sin(ph / 6 + i))), 1),
                  az=round((random.Random(i + 40).randint(0, 359) + t * 0.02 * (1 + i % 3)) % 360, 1),
                  snr=max(0, int(32 + 10 * math.sin(i + ph / 3))), used=i % 4 != 3, gnss=g, gnss_name=GNSS[g]) for i, g in enumerate(mix)]
-    ch = dict(tracking=dict(refid="GPS", stratum=1, offset=off, last_offset=off, rms=9e-7, freq_ppm=-4.213 + 0.01 * math.sin(ph),
+    ch = dict(tracking=dict(refid="GPS", stratum=1, offset=off, last_offset=off, rms=9e-7, freq_ppm=demo_freq(t),
               skew=0.012, root_delay=1.2e-4, root_disp=2.1e-4, interval=16, leap="Normal"),
         sources=[dict(mode="#", state="*", name="GPS", stratum=0, poll=4, reach="377", lastrx=3, offset=off, error=1e-4),
                  dict(mode="^", state="+", name="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=21, offset=2.1e-4, error=2e-3),
@@ -243,11 +339,13 @@ def poll_once():
         if state.get("error"): log(f"recovered after {time.time() - state['error_since']:.0f}s")
         state.update(chrony=ch, gps=g, updated=time.time(), error=None, error_since=None)
         tr = ch["tracking"]
-        history.append([round(time.time(), 1), tr["offset"] * 1e6, tr["freq_ppm"]])
+        HISTORY.add(time.time(), tr["offset"] * 1e6, tr["freq_ppm"])
 
 def poller():
+    last_flush = time.time()
     while True:
         poll_once()
+        if time.time() - last_flush >= 60: HISTORY.flush(); last_flush = time.time()
         time.sleep(POLL)
 
 class H(BaseHTTPRequestHandler):
@@ -291,14 +389,23 @@ class H(BaseHTTPRequestHandler):
     def route_get(self):
         p = self.path.split("?")[0]
         if p == "/api/status":
-            with lock: body = json.dumps({**state, "history": list(history)[-600:], "names": dict(names)}).encode()
+            with lock: body = json.dumps({**state, "names": dict(names)}).encode()
             return self.send(200, body, "application/json")
+        if p == "/api/history":
+            r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
+            if r not in HIST_RANGES: return self.send(400, json.dumps({"error": "range must be one of: " + ", ".join(HIST_RANGES)}).encode(), "application/json")
+            return self.send(200, json.dumps(HISTORY.query(HIST_RANGES[r])).encode(), "application/json")
         if p == "/healthz": return self.send(200, b"ok", "text/plain")
         if p in ("/", "/index.html"):
             return self.send(200, open(os.path.join(STATIC, "index.html"), "rb").read(), "text/html; charset=utf-8")
         self.send(404, b"not found", "text/plain")
 
+def _terminate(*_): raise SystemExit(0)   # lets `finally` below save history on `docker stop`
+
 if __name__ == "__main__":
+    loaded = HISTORY.load()
+    if DEMO: seed_demo_history(HISTORY)
+    elif HISTORY.path: print(f"history: loaded {loaded} samples from {HISTORY.path}", flush=True)
     threading.Thread(target=poller, daemon=True).start()
     if not DEMO: threading.Thread(target=gps_loop, daemon=True).start()
     if CHRONYC_MISSING:
@@ -307,4 +414,6 @@ if __name__ == "__main__":
         state["chrony_version"] = chrony_version()
         print(f"using {state['chrony_version'] or 'chronyc (unknown version)'}", flush=True)
     print(f"homelab-ntp on :{PORT} (demo={DEMO})", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    signal.signal(signal.SIGTERM, _terminate)
+    try: ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    finally: HISTORY.close()

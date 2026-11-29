@@ -13,7 +13,7 @@ It bundles three things, supervised by one tiny init script:
 ## Features
 
 - **Sync health at a glance**: Synchronised / Drifting / Out of sync, plus offset, frequency error, stratum, RMS and root delay/dispersion
-- **Live offset chart** (last ~20 minutes), no external libraries or CDN, so it works fully offline
+- **Offset history chart** with 1h / 6h / 24h ranges, a min–max band so short spikes stay visible, gaps where data is missing, and a hover tooltip (time, offset, min/max, frequency). History is saved and survives restarts. No external libraries or CDN, so it works fully offline
 - **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
 - **Sky view**: a polar plot of every satellite by azimuth and elevation (north up, zenith at the centre, horizon at the rim), colored by constellation, with a table of constellation, PRN, elevation, azimuth, signal strength and whether each satellite is used in the fix
 - **Time sources table** with chrony's selection state (selected, combined, excluded, falseticker...)
@@ -54,6 +54,8 @@ docker logs -f homelab-ntp
 
 ## Using the dashboard
 
+**Offset history.** Pick 1h, 6h or 24h above the chart; your choice is remembered in the browser. Hover (or touch and drag) to see the exact values. The line is the average offset and the shaded band is the min–max within each point, so a brief spike is still visible on the 24h view, where each point averages 3 minutes. A break in the line means no data was collected then (for example while the container was stopped or chrony was failing). The chart refreshes every 10 s (1h), 30 s (6h) or 60 s (24h); the Offset card above it updates every 2 s.
+
 **Naming clients.** Click the ✏️ next to any client, type a name, and press Enter (Esc cancels). Saving an empty name removes it. Names are keyed by IP address and stored in `client-names.json` inside the `./chrony-state` volume, so they survive restarts and rebuilds. Clients are shown by IP (not reverse-DNS) so a name always stays attached to the same device.
 
 **Reading the GPS card.** The legend shows `used/seen` satellites per constellation. In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
@@ -69,7 +71,9 @@ Set these under `environment:` in `docker-compose.yml`.
 | `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |
 | `GPSD_LISTEN_ALL` | off | Set to `1` to expose gpsd on `:2947` to other machines (otherwise localhost only) |
 | `POLL_SECONDS` | `2` | How often the backend polls chrony and gpsd |
-| `DATA_DIR` | `/var/lib/chrony` | Where `client-names.json` is stored |
+| `DATA_DIR` | `/var/lib/chrony` | Where `client-names.json` and `history.jsonl` are stored |
+| `HISTORY_INTERVAL` | `10` | Seconds per stored history sample (polls within an interval are averaged) |
+| `HISTORY_PERSIST` | on | Set to `0` to keep history in memory only (nothing written to disk) |
 | `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
 | `ALLOWED_ORIGINS` | none | Comma-separated extra origins allowed to rename clients from a browser, e.g. `https://ntp.example.lan`. Only needed behind a reverse proxy that rewrites the `Host` header |
 | `DEMO` | off | `1` runs the dashboard only, with simulated data (see Troubleshooting) |
@@ -88,13 +92,16 @@ Set these under `environment:` in `docker-compose.yml`.
                                dashboard (:PORT) ──▶ browser
 ```
 
+History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 KB). It is held in memory and appended to `history.jsonl` in `DATA_DIR` once a minute and when the container stops, then compacted when the file reaches twice the retention. Writes are batched to be gentle on SD cards. If the process is killed abruptly rather than stopped, up to the last minute of samples is lost. Keep `./chrony-state` mounted (as in the compose file), or history starts empty whenever the container is recreated.
+
 `supervisor.py` starts gpsd, then chronyd, then the dashboard. The dashboard polls `chronyc -c` (tracking, sources, serverstats, clients) and reads gpsd's JSON stream directly, then serves a single static page plus a small JSON API.
 
 ### HTTP API
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/status` | Everything the UI shows: chrony, GPS, recent offset history, client names |
+| `GET /api/status` | Current chrony and GPS data, errors and client names (polled every 2 s) |
+| `GET /api/history?range=1h\|6h\|24h` | Offset history: `points` are `[time, mean_µs, min_µs, max_µs, freq_ppm]`, averaged into at most ~500 buckets of `bucket` seconds |
 | `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes. Must be sent as `Content-Type: application/json`; browser requests must come from the dashboard's own origin (see Security notes) |
 | `GET /healthz` | Returns `ok` (used by the Docker health check) |
 
@@ -107,6 +114,10 @@ Set these under `environment:` in `docker-compose.yml`.
 **A red banner appears, the cards are dimmed and the status says "Stale data".** The dashboard is showing the last good numbers, but they are no longer current. The banner says why and for how long, for example `chronyc tracking failed: 506 Cannot talk to daemon (failing for 40s) · showing data from 40s ago`. If it reads `Can't reach the dashboard backend`, your browser can't reach the dashboard process itself (container stopped, wrong port, network). Backend errors are also written to `docker logs homelab-ntp`, once when they start and once when they recover.
 
 **The GPS card shows a "stale" tag and a `gpsd` line.** gpsd stopped sending updates or the connection dropped; the line shows the reason. The values below it are the last ones received.
+
+**The chart says "Collecting samples…".** Fewer than two history points exist for the selected range, which is normal for the first 20 seconds or so after a fresh start. If it persists with a working backend, check that `docker logs homelab-ntp` shows `history: loaded N samples`, and that `DATA_DIR` is writable.
+
+**History disappears when the container is recreated.** `history.jsonl` lives in the `./chrony-state` volume; make sure that volume is mapped to `/var/lib/chrony` in your compose file.
 
 **A yellow warning banner appears.** chronyc returned output the dashboard couldn't fully understand, for example a row with the wrong number of columns. Essential data (tracking, sources) failing stops the update and shows a red error; problems with optional data (server stats, clients) or with single rows are skipped and listed in the yellow banner, and everything else keeps working. The message names the command and column. When reporting a problem, include it along with the chrony version printed at the top of `docker logs homelab-ntp`.
 
@@ -153,7 +164,7 @@ Layout:
 app.py           backend + JSON API
 supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
 static/index.html  the whole UI (HTML, CSS, JS in one file)
-tests/           parser unit tests
+tests/           unit tests (parsing, poller, history)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml
 ```
