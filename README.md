@@ -99,12 +99,9 @@ Set these under `environment:` in `docker-compose.yml`.
 
 ## Troubleshooting
 
-**A "demo data" badge appears.** The backend is in demo mode: either `DEMO=1` is set, or `chronyc` wasn't found on the PATH (it falls back to demo automatically). Check:
+**A "demo data" badge appears.** The backend is running with `DEMO=1`, which shows simulated data. Remove that variable to see real data. Demo mode is never enabled automatically.
 
-```bash
-docker logs homelab-ntp | head -5        # look for "demo=True"
-docker exec homelab-ntp which chronyc    # empty output = not installed
-```
+**A red error banner appears and the cards are empty.** The backend couldn't get data from chrony. The banner shows the reason, for example `chronyc not found on PATH` (chrony isn't installed) or chronyc's own message such as `Cannot talk to daemon` (chronyd isn't running yet or crashed). Check `docker logs homelab-ntp` for chronyd errors, and verify chrony is present with `docker exec homelab-ntp which chronyc`.
 
 **GPS shows "offline" or "waiting for gpsd".** Check that the device is passed through and the right path is used (`docker exec homelab-ntp ls -l /dev/ttyACM0`), and look for gpsd errors in the logs.
 

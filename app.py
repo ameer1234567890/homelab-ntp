@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """homelab-ntp - stdlib-only backend for chrony + gpsd. Set DEMO=1 for fake data."""
-import json, math, os, random, shutil, socket, subprocess, threading, time
+import json, math, os, random, shutil, socket, subprocess, sys, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -10,7 +10,8 @@ GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT"
 POLL = float(os.environ.get("POLL_SECONDS", 2))
 # extra browser origins allowed to POST, e.g. "https://ntp.example.lan" (needed behind a reverse proxy that rewrites Host)
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
-DEMO = os.environ.get("DEMO") == "1" or not shutil.which("chronyc")
+DEMO = os.environ.get("DEMO") == "1"   # fake data ONLY when explicitly requested
+CHRONYC_MISSING = not DEMO and not shutil.which("chronyc")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 state = {"chrony": {}, "gps": {}, "updated": 0, "demo": DEMO}
@@ -23,6 +24,8 @@ def f(x, d=0.0):
 
 def chronyc(*args, numeric=False):
     r = subprocess.run(["chronyc", *(["-n"] if numeric else []), "-c", *args], capture_output=True, text=True, timeout=5)
+    if r.returncode != 0:
+        raise RuntimeError("chronyc " + " ".join(args) + " failed: " + (r.stdout.strip() or r.stderr.strip() or f"exit code {r.returncode}"))
     return [l.split(",") for l in r.stdout.strip().splitlines() if l]
 
 def ago_secs(v):
@@ -143,6 +146,9 @@ def demo():
 def poller():
     n = 0
     while True:
+        if CHRONYC_MISSING:
+            with lock: state["error"] = "chronyc not found on PATH. Install chrony, or set DEMO=1 to preview the UI with fake data."
+            time.sleep(POLL); continue
         try:
             ch, g = demo() if DEMO else (read_chrony(), gps_snapshot())
             with lock:
@@ -198,5 +204,7 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=poller, daemon=True).start()
     if not DEMO: threading.Thread(target=gps_loop, daemon=True).start()
+    if CHRONYC_MISSING:
+        print("ERROR: chronyc not found on PATH; the dashboard will show an error instead of data. Set DEMO=1 for fake data.", file=sys.stderr, flush=True)
     print(f"homelab-ntp on :{PORT} (demo={DEMO})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

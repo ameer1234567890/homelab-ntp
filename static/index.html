@@ -49,6 +49,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .ned button{font:inherit;border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:8px;padding:3px 10px;cursor:pointer}
 .sats div i{position:absolute;bottom:-16px;left:50%;transform:translateX(-50%);font-size:9px;color:var(--mute);font-style:normal}
 .empty{color:var(--mute);padding:10px 0}
+.banner{background:color-mix(in srgb,var(--bad) 14%,var(--card));border:1px solid var(--bad);color:var(--ink);border-radius:12px;padding:10px 14px;margin-bottom:14px}
 </style>
 </head>
 <body>
@@ -60,6 +61,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
   <button class="t" id="theme" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
 </header>
 
+<div class="banner" id="err" role="alert" hidden></div>
 <div class="grid">
   <div class="card c4"><div class="lbl">Sync status <span id="leap"></span></div>
     <div class="big" id="health">–</div><div class="sub" id="healthSub"></div>
@@ -112,7 +114,8 @@ function render(d){
   $('demo').hidden=!d.demo;
   const age=Date.now()/1000-d.updated, ok=!d.error&&age<10;
   $('live').className='dot '+(ok?'ok':'bad');$('liveTxt').textContent=ok?'live':(d.error?'backend error':'stale');
-  if(!t){$('health').textContent=d.error||'waiting…';return}
+  $('err').hidden=!d.error;$('err').textContent=d.error?'⚠ '+d.error:'';
+  if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
   const off=Math.abs(t.offset), good=t.leap==='Normal'&&off<1e-3, warn=off<0.1;
   $('health').innerHTML=`<span style="color:var(--${good?'ok':warn?'warn':'bad'})">${good?'Synchronised':warn?'Drifting':'Out of sync'}</span>`;
   $('healthSub').textContent=`Updated every ${t.interval.toFixed(0)}s · RMS ${dstr(t.rms)}`;
