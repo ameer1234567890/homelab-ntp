@@ -232,17 +232,21 @@ let H={points:[],interval:10,bucket:10,span:3600,now:0},hLoaded=false,hoverIdx=n
 const fmtUs=v=>{const a=Math.abs(v);return a>=1000?(v/1000).toFixed(2)+' ms':v.toFixed(a<10?2:1)+' µs'};
 const tfmt=(t,o)=>new Date(t*1000).toLocaleString([],o);
 function markRange(){document.querySelectorAll('#rangeSel button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.r===range)))}
+let hBusy=null;
 async function loadHistory(){
   const want=range;
+  if(hBusy===want)return;hBusy=want;
   try{const r=await fetch('/api/history?range='+want,{cache:'no-store'});if(!r.ok)throw new Error(r.status);
     const d=await r.json();if(want!==range)return;H=d;hLoaded=true}catch(e){}
+  finally{if(hBusy===want)hBusy=null}
   draw();
 }
+function scheduleHistory(){clearInterval(hTimer);hTimer=document.hidden?null:setInterval(loadHistory,RANGES[range])}
 $('rangeSel').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b||b.dataset.r===range)return;
   range=b.dataset.r;try{localStorage.setItem('range',range)}catch(e){}
   markRange();hoverIdx=null;hLoaded=false;H={...H,points:[]};draw();loadHistory();
-  clearInterval(hTimer);hTimer=setInterval(loadHistory,RANGES[range]);
+  scheduleHistory();
 });
 
 function draw(){
@@ -315,7 +319,9 @@ function applyStatus(){
   $('live').className='dot '+pill[0];$('liveTxt').textContent=pill[1];
   document.querySelector('.grid').classList.toggle('stale',stale);
 }
+let busy=false,tTimer=null;
 async function tick(){
+  if(busy)return;busy=true;
   try{
     const r=await fetch('/api/status',{cache:'no-store'});
     let d=null;try{d=await r.json()}catch(e){}
@@ -323,9 +329,16 @@ async function tick(){
     if(!d||typeof d!=='object')throw new Error('invalid response');
     connErr=null;render(d);
   }catch(e){connErr=e.message||String(e);applyStatus();if(status)render(status)}
+  finally{busy=false}
 }
-markRange();loadHistory();hTimer=setInterval(loadHistory,RANGES[range]);
-tick();setInterval(tick,2000);
+
+// Poll only while the tab is visible: stop everything when hidden, refresh immediately when shown again.
+// (The backend keeps recording history regardless, so nothing is lost while the tab is in the background.)
+function stopPolling(){clearInterval(tTimer);clearInterval(hTimer);tTimer=hTimer=null}
+function startPolling(){stopPolling();tick();loadHistory();tTimer=setInterval(tick,2000);scheduleHistory()}
+document.addEventListener('visibilitychange',()=>document.hidden?stopPolling():startPolling());
+markRange();
+if(!document.hidden)startPolling();   // opened in a background tab: wait until it is actually shown
 </script>
 </body>
 </html>
