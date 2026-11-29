@@ -1,0 +1,91 @@
+"""Parser tests (stdlib only): python3 -m unittest discover -s tests -v"""
+import os, sys, tempfile, unittest
+from unittest import mock
+os.environ["DATA_DIR"] = tempfile.mkdtemp()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import app
+from app import ParseError
+
+def rows(*lines): return [l.split(",") for l in lines]
+TRACKING = "A9FEA001,GPS,1,1700000000.0,-0.000002,-0.000001,0.000003,-4.2,0.001,0.01,0.0001,0.0002,16.0,Normal"
+
+class Tracking(unittest.TestCase):
+    def test_ok(self):
+        t = app.parse_tracking(rows(TRACKING))
+        self.assertEqual((t["refid"], t["stratum"], t["leap"]), ("GPS", 1, "Normal"))
+        self.assertAlmostEqual(t["offset"], -2e-6); self.assertAlmostEqual(t["freq_ppm"], -4.2)
+    def test_unsynchronised_has_empty_name(self):
+        t = app.parse_tracking(rows("00000000,,0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,Not synchronised"))
+        self.assertEqual((t["refid"], t["leap"]), ("00000000", "Not synchronised"))
+    def test_extra_columns_from_newer_chrony_are_ignored(self):
+        self.assertEqual(app.parse_tracking(rows(TRACKING + ",1,2,3"))["stratum"], 1)
+    def test_too_few_columns_is_an_error_not_zeros(self):
+        with self.assertRaisesRegex(ParseError, "expected at least 14 columns, got 5"): app.parse_tracking(rows("a,b,1,2,3"))
+    def test_garbage_number_is_an_error(self):
+        with self.assertRaisesRegex(ParseError, r"column 5 \(system time offset\) is not a number"):
+            app.parse_tracking(rows(TRACKING.replace("-0.000002", "oops")))
+    def test_nan_is_an_error(self):
+        with self.assertRaisesRegex(ParseError, "not finite"): app.parse_tracking(rows(TRACKING.replace("-4.2", "nan")))
+    def test_empty_output(self):
+        with self.assertRaisesRegex(ParseError, "empty output"): app.parse_tracking([])
+
+class Sources(unittest.TestCase):
+    GOOD = ["#,*,GPS,0,4,377,3,-0.000002,-0.000002,0.0001", "^,+,time.google.com,1,6,377,40,-0.00014,-0.00013,0.0018"]
+    def test_ok(self):
+        s, w = app.parse_sources(rows(*self.GOOD))
+        self.assertEqual([x["name"] for x in s], ["GPS", "time.google.com"]); self.assertEqual(w, [])
+        self.assertEqual((s[0]["mode"], s[0]["state"], s[0]["reach"], s[0]["lastrx"]), ("#", "*", "377", 3))
+    def test_bad_row_is_skipped_and_reported_good_rows_kept(self):
+        s, w = app.parse_sources(rows(self.GOOD[0], "garbage", "^,Q,host,1,6,377,1,0,0,0", "^,+,host,1,6,999,1,0,0,0", self.GOOD[1]))
+        self.assertEqual(len(s), 2); self.assertEqual(len(w), 3)
+        self.assertTrue(any("expected at least 8" in x for x in w)); self.assertTrue(any("unknown source state" in x for x in w))
+        self.assertTrue(any("not octal" in x for x in w))
+    def test_never_received_is_none(self):
+        s, _ = app.parse_sources(rows("^,?,x.example,0,6,0,4294967295,0,0,0"))
+        self.assertIsNone(s[0]["lastrx"])
+    def test_missing_error_column_is_none_not_zero(self):
+        s, _ = app.parse_sources(rows("^,+,h,1,6,377,1,0.001"))
+        self.assertIsNone(s[0]["error"])
+
+class ServerStats(unittest.TestCase):
+    def test_ok(self): self.assertEqual(app.parse_serverstats(rows("10,2,5,1,0,0,0,0,0"))["ntp_drops"], 1)
+    def test_short(self):
+        with self.assertRaisesRegex(ParseError, "expected at least 4"): app.parse_serverstats(rows("1,2"))
+
+class Clients(unittest.TestCase):
+    def test_ok_and_never(self):
+        c, w = app.parse_clients(rows("192.168.1.20,100,0,6,6,31,0,0,-,4294967295", "192.168.1.31,5,0,6,6,4294967295,0,0,-,4294967295"))
+        self.assertEqual((c[0]["last"], c[1]["last"], w), (31, None, []))
+    def test_bad_rows_skipped(self):
+        c, w = app.parse_clients(rows("10.0.0.1,1,0,6,6,3", "short,1", "10.0.0.2,x,0,6,6,3"))
+        self.assertEqual([x["host"] for x in c], ["10.0.0.1"]); self.assertEqual(len(w), 2)
+    def test_limited_to_50(self):
+        c, _ = app.parse_clients(rows(*[f"10.0.0.{i},1,0,6,6,3" for i in range(80)])); self.assertEqual(len(c), 50)
+
+class Helpers(unittest.TestCase):
+    def test_ago_secs(self):
+        for v, want in (("31", 31), ("0", 0), ("-1", None), ("4294967295", None), ("", None), ("x", None), (None, None)):
+            self.assertEqual(app.ago_secs(v), want, v)
+    def test_clean_replaces_non_finite(self):
+        self.assertEqual(app.clean({"a": float("nan"), "b": [float("inf"), 1.5], "c": "x"}), {"a": None, "b": [None, 1.5], "c": "x"})
+    def test_chronyc_failure_and_timeout_messages(self):
+        import subprocess
+        fail = mock.Mock(returncode=1, stdout="506 Cannot talk to daemon\n", stderr="")
+        with mock.patch("subprocess.run", return_value=fail), self.assertRaisesRegex(RuntimeError, "tracking failed: 506 Cannot talk"): app.chronyc("tracking")
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("chronyc", 5)), self.assertRaisesRegex(RuntimeError, "timed out"): app.chronyc("sources")
+
+class ReadChrony(unittest.TestCase):
+    def fake(self, cmds):
+        def run(*a, numeric=False): 
+            if isinstance(cmds[a[0]], Exception): raise cmds[a[0]]
+            return rows(*cmds[a[0]])
+        return mock.patch.object(app, "chronyc", side_effect=run)
+    def test_optional_commands_degrade_to_warnings(self):
+        with self.fake({"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0"], "serverstats": RuntimeError("chronyc serverstats failed: 507 Not authorised"), "clients": ["bad"]}):
+            out = app.read_chrony()
+        self.assertEqual(out["tracking"]["stratum"], 1); self.assertEqual(out["server"], {}); self.assertEqual(out["clients"], [])
+        self.assertEqual(len(out["warnings"]), 2)
+    def test_essential_failure_aborts(self):
+        with self.fake({"tracking": ["a,b"], "sources": [], "serverstats": [], "clients": []}), self.assertRaises(ParseError): app.read_chrony()
+
+if __name__ == "__main__": unittest.main()

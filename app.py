@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """homelab-ntp - stdlib-only backend for chrony + gpsd. Set DEMO=1 for fake data."""
-import json, math, os, random, shutil, socket, subprocess, sys, threading, time
+import json, math, os, random, re, shutil, socket, subprocess, sys, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -18,39 +18,108 @@ state = {"chrony": {}, "gps": {}, "updated": 0, "demo": DEMO}
 history = deque(maxlen=2000)  # one point per POLL
 lock = threading.Lock()
 
-def f(x, d=0.0):
-    try: return float(x)
-    except (TypeError, ValueError): return d
+# ---- chrony output parsing -------------------------------------------------
+# `chronyc -c` prints header-less CSV, so columns are positional. Each parser below checks the
+# column count and every value it uses, and raises ParseError with a specific message instead of
+# silently turning garbage into 0 (which would look like "perfect sync"). Extra trailing columns
+# (added by newer chrony versions) are ignored.
+class ParseError(Exception): pass
 
-def chronyc(*args, numeric=False):
-    r = subprocess.run(["chronyc", *(["-n"] if numeric else []), "-c", *args], capture_output=True, text=True, timeout=5)
-    if r.returncode != 0:
-        raise RuntimeError("chronyc " + " ".join(args) + " failed: " + (r.stdout.strip() or r.stderr.strip() or f"exit code {r.returncode}"))
-    return [l.split(",") for l in r.stdout.strip().splitlines() if l]
+def _clip(row): return ",".join(row)[:160]
+
+def _need(row, cmd, n):
+    if len(row) < n:
+        raise ParseError(f"chronyc {cmd}: expected at least {n} columns, got {len(row)} ({_clip(row)!r}); unsupported chrony version?")
+
+def _flt(row, i, cmd, what):
+    raw = row[i] if i < len(row) else None
+    try: v = float(raw)
+    except (TypeError, ValueError): raise ParseError(f"chronyc {cmd}: column {i + 1} ({what}) is not a number: {raw!r}") from None
+    if not math.isfinite(v): raise ParseError(f"chronyc {cmd}: column {i + 1} ({what}) is not finite: {raw!r}")
+    return v
+
+def _int(row, i, cmd, what): return int(_flt(row, i, cmd, what))
 
 def ago_secs(v):
-    """Seconds since last packet; chrony reports 'never' as -1 (or its uint32 form, 4294967295)."""
-    n = int(f(v, -1))
+    """Seconds since an event; chrony reports 'never' as -1 (or its uint32 form, 4294967295)."""
+    try: n = int(float(v))
+    except (TypeError, ValueError): return None
     return n if 0 <= n < 2**31 else None
 
+def clean(v):
+    """Replace NaN/Infinity (invalid in JSON, breaks the browser parser) with None."""
+    if isinstance(v, float) and not math.isfinite(v): return None
+    if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
+    if isinstance(v, list): return [clean(x) for x in v]
+    return v
+
+SOURCE_MODES, SOURCE_STATES = set("^=#"), set("*+-?x~")
+
+def parse_tracking(rows):
+    if not rows: raise ParseError("chronyc tracking: empty output")
+    t = rows[0]; c = "tracking"; _need(t, c, 14)
+    return dict(refid=t[1] or t[0], stratum=_int(t, 2, c, "stratum"), offset=_flt(t, 4, c, "system time offset"),
+        last_offset=_flt(t, 5, c, "last offset"), rms=_flt(t, 6, c, "RMS offset"), freq_ppm=_flt(t, 7, c, "frequency"),
+        skew=_flt(t, 9, c, "skew"), root_delay=_flt(t, 10, c, "root delay"), root_disp=_flt(t, 11, c, "root dispersion"),
+        interval=_flt(t, 12, c, "update interval"), leap=t[13])
+
+def parse_sources(rows):
+    """Returns (sources, warnings). A malformed row is skipped and reported; the rest are kept."""
+    out, warns, c = [], [], "sources"
+    for r in rows:
+        try:
+            _need(r, c, 8)
+            if r[0] not in SOURCE_MODES: raise ParseError(f"chronyc {c}: unknown source mode {r[0]!r} ({_clip(r)!r})")
+            if r[1] not in SOURCE_STATES: raise ParseError(f"chronyc {c}: unknown source state {r[1]!r} ({_clip(r)!r})")
+            if not re.fullmatch(r"[0-7]+", r[5]): raise ParseError(f"chronyc {c}: reach is not octal: {r[5]!r}")
+            out.append(dict(mode=r[0], state=r[1], name=r[2], stratum=_int(r, 3, c, "stratum"), poll=_int(r, 4, c, "poll"),
+                reach=r[5], lastrx=ago_secs(r[6]), offset=_flt(r, 7, c, "last sample offset"),
+                error=_flt(r, 9, c, "error margin") if len(r) > 9 else None))
+        except ParseError as e: warns.append(str(e))
+    return out, warns
+
+def parse_serverstats(rows):
+    if not rows: raise ParseError("chronyc serverstats: empty output")
+    s = rows[0]; c = "serverstats"; _need(s, c, 4)
+    return dict(ntp_hits=_int(s, 0, c, "NTP packets"), nke_hits=_int(s, 1, c, "NTS-KE connections"),
+                cmd_hits=_int(s, 2, c, "command packets"), ntp_drops=_int(s, 3, c, "NTP drops"))
+
+def parse_clients(rows):
+    """Columns: host, ntp, ntp_drop, int, intl, last_ntp, cmd, cmd_drop, int, last_cmd."""
+    out, warns, c = [], [], "clients"
+    for r in rows:
+        try:
+            _need(r, c, 6)
+            out.append(dict(host=r[0], ntp=_int(r, 1, c, "NTP requests"), drops=_int(r, 2, c, "NTP drops"), last=ago_secs(r[5])))
+        except ParseError as e: warns.append(str(e))
+    return out[:50], warns
+
+def chronyc(*args, numeric=False):
+    cmd = " ".join(args)
+    try:
+        r = subprocess.run(["chronyc", *(["-n"] if numeric else []), "-c", *args], capture_output=True, text=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"chronyc {cmd} timed out after 5s") from None
+    if r.returncode != 0:
+        raise RuntimeError(f"chronyc {cmd} failed: " + (r.stdout.strip() or r.stderr.strip() or f"exit code {r.returncode}"))
+    return [l.split(",") for l in r.stdout.strip().splitlines() if l.strip()]
+
+def chrony_version():
+    try:
+        r = subprocess.run(["chronyc", "-v"], capture_output=True, text=True, timeout=3)
+        return (r.stdout or r.stderr).strip().splitlines()[0]
+    except Exception: return None
+
 def read_chrony():
-    out = {}
-    t = chronyc("tracking")[0]
-    leap = t[13] if len(t) > 13 else ""
-    out["tracking"] = dict(refid=t[1] or t[0], stratum=int(f(t[2])), offset=f(t[4]), last_offset=f(t[5]),
-        rms=f(t[6]), freq_ppm=f(t[7]), skew=f(t[9]), root_delay=f(t[10]), root_disp=f(t[11]),
-        interval=f(t[12]), leap=leap)
-    out["sources"] = [dict(mode=s[0], state=s[1], name=s[2], stratum=int(f(s[3])), poll=int(f(s[4])),
-        reach=s[5], lastrx=int(f(s[6])), offset=f(s[7]), error=f(s[9] if len(s) > 9 else 0)) for s in chronyc("sources")]
-    try:
-        s = chronyc("serverstats")[0]
-        out["server"] = dict(ntp_hits=int(f(s[0])), nke_hits=int(f(s[1])), cmd_hits=int(f(s[2])), ntp_drops=int(f(s[3])))
-    except Exception: out["server"] = {}
-    try:
-        # columns: host, ntp, ntp_drop, int, intl, last_ntp, cmd, cmd_drop, int, last_cmd
-        out["clients"] = [dict(host=c[0], ntp=int(f(c[1])), drops=int(f(c[2])), last=ago_secs(c[5] if len(c) > 5 else None))
-                          for c in chronyc("clients", numeric=True)][:50]
-    except Exception: out["clients"] = []
+    """tracking/sources are essential (errors abort the poll); serverstats/clients degrade to warnings."""
+    out, warns = {}, []
+    out["tracking"] = parse_tracking(chronyc("tracking"))
+    out["sources"], w = parse_sources(chronyc("sources")); warns += w
+    try: out["server"] = parse_serverstats(chronyc("serverstats"))
+    except (ParseError, RuntimeError) as e: out["server"] = {}; warns.append(str(e))
+    try: out["clients"], w = parse_clients(chronyc("clients", numeric=True)); warns += w
+    except (ParseError, RuntimeError) as e: out["clients"] = []; warns.append(str(e))
+    out["warnings"] = list(dict.fromkeys(warns))   # de-duplicated, order kept
     return out
 
 # ---- client names (persisted JSON: {ip: name}) ----
@@ -119,10 +188,10 @@ def gps_snapshot():
     t, sky = gps["tpv"], gps.get("sky", {})
     sats = [dict(prn=s.get("PRN"), el=s.get("el"), az=s.get("az"), snr=s.get("ss", 0), used=bool(s.get("used")),
                  gnss=gnss_id(s), gnss_name=GNSS.get(gnss_id(s), "Unknown")) for s in sky.get("satellites", [])]
-    return dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
+    return clean(dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
         speed=t.get("speed"), time=t.get("time"), epx=t.get("epx"), epy=t.get("epy"), ept=t.get("ept"),
         hdop=sky.get("hdop"), pdop=sky.get("pdop"), used=sum(s["used"] for s in sats), seen=len(sats),
-        sats=sats, age=time.time() - gps.get("seen", 0))
+        sats=sats, age=time.time() - gps.get("seen", 0)))
 
 # ---- demo data ----
 def demo():
@@ -206,5 +275,8 @@ if __name__ == "__main__":
     if not DEMO: threading.Thread(target=gps_loop, daemon=True).start()
     if CHRONYC_MISSING:
         print("ERROR: chronyc not found on PATH; the dashboard will show an error instead of data. Set DEMO=1 for fake data.", file=sys.stderr, flush=True)
+    if not DEMO and not CHRONYC_MISSING:
+        state["chrony_version"] = chrony_version()
+        print(f"using {state['chrony_version'] or 'chronyc (unknown version)'}", flush=True)
     print(f"homelab-ntp on :{PORT} (demo={DEMO})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

@@ -103,6 +103,8 @@ Set these under `environment:` in `docker-compose.yml`.
 
 **A red error banner appears and the cards are empty.** The backend couldn't get data from chrony. The banner shows the reason, for example `chronyc not found on PATH` (chrony isn't installed) or chronyc's own message such as `Cannot talk to daemon` (chronyd isn't running yet or crashed). Check `docker logs homelab-ntp` for chronyd errors, and verify chrony is present with `docker exec homelab-ntp which chronyc`.
 
+**A yellow warning banner appears.** chronyc returned output the dashboard couldn't fully understand, for example a row with the wrong number of columns. Essential data (tracking, sources) failing stops the update and shows a red error; problems with optional data (server stats, clients) or with single rows are skipped and listed in the yellow banner, and everything else keeps working. The message names the command and column. When reporting a problem, include it along with the chrony version printed at the top of `docker logs homelab-ntp`.
+
 **GPS shows "offline" or "waiting for gpsd".** Check that the device is passed through and the right path is used (`docker exec homelab-ntp ls -l /dev/ttyACM0`), and look for gpsd errors in the logs.
 
 **The `GPS` source is unreachable or never selected.** gpsd needs a fix before chrony can use it; give it a few minutes with a clear sky view. Without a PPS signal, GPS-over-serial time is only accurate to roughly tens of milliseconds, so chrony may prefer the network sources for precision.
@@ -134,12 +136,19 @@ Run the UI with fake data, no chrony, gpsd or GPS needed:
 DEMO=1 PORT=8080 python3 supervisor.py     # or: DEMO=1 python3 app.py
 ```
 
+Run the parser tests (stdlib only, no chrony needed):
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
 Layout:
 
 ```
 app.py           backend + JSON API
 supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
 static/index.html  the whole UI (HTML, CSS, JS in one file)
+tests/           parser unit tests
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml
 ```

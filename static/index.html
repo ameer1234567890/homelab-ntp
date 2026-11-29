@@ -49,6 +49,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .ned button{font:inherit;border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:8px;padding:3px 10px;cursor:pointer}
 .sats div i{position:absolute;bottom:-16px;left:50%;transform:translateX(-50%);font-size:9px;color:var(--mute);font-style:normal}
 .empty{color:var(--mute);padding:10px 0}
+.banner.warn{background:color-mix(in srgb,var(--warn) 14%,var(--card));border-color:var(--warn)}
 .banner{background:color-mix(in srgb,var(--bad) 14%,var(--card));border:1px solid var(--bad);color:var(--ink);border-radius:12px;padding:10px 14px;margin-bottom:14px}
 </style>
 </head>
@@ -62,6 +63,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 </header>
 
 <div class="banner" id="err" role="alert" hidden></div>
+<div class="banner warn" id="warn" role="status" hidden></div>
 <div class="grid">
   <div class="card c4"><div class="lbl">Sync status <span id="leap"></span></div>
     <div class="big" id="health">–</div><div class="sub" id="healthSub"></div>
@@ -114,6 +116,7 @@ function render(d){
   $('demo').hidden=!d.demo;
   const age=Date.now()/1000-d.updated, ok=!d.error&&age<10;
   $('live').className='dot '+(ok?'ok':'bad');$('liveTxt').textContent=ok?'live':(d.error?'backend error':'stale');
+  const w=(c.warnings||[]);$('warn').hidden=!w.length;$('warn').textContent=w.length?'⚠ '+w.slice(0,3).join(' · ')+(w.length>3?` (+${w.length-3} more)`:''):'';
   $('err').hidden=!d.error;$('err').textContent=d.error?'⚠ '+d.error:'';
   if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
   const off=Math.abs(t.offset), good=t.leap==='Normal'&&off<1e-3, warn=off<0.1;
@@ -143,7 +146,7 @@ function render(d){
     if(x.state==='?'){const none=/^0+$/.test(x.reach);
       if(none){n='no response';k='bad';tip='No replies received (reach 0): check DNS, firewall and outbound UDP 123'}
       else{n='pending';k='';tip='Replies are arriving, but chrony needs at least 3 good samples, or recent ones failed its quality tests'}}
-    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx}s</td><td>${dstr(x.offset)}</td><td>${dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
+    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx==null?'–':x.lastrx+'s'}</td><td>${dstr(x.offset)}</td><td>${x.error==null?'–':dstr(x.error)}</td></tr>`}).join('')||'<tr><td colspan=7 class="empty">No sources</td></tr>';
   last=d;names=d.names||{};renderClients();
   hist=d.history||[];draw();
 }
