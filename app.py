@@ -3,10 +3,13 @@
 import json, math, os, random, shutil, socket, subprocess, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
 POLL = float(os.environ.get("POLL_SECONDS", 2))
+# extra browser origins allowed to POST, e.g. "https://ntp.example.lan" (needed behind a reverse proxy that rewrites Host)
+ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
 DEMO = os.environ.get("DEMO") == "1" or not shutil.which("chronyc")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -156,8 +159,24 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "no-store"); self.end_headers()
         self.wfile.write(body)
+    def csrf_problem(self):
+        """Returns (status, message) if a state-changing request looks cross-site, else None."""
+        ct = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if ct != "application/json":   # blocks cross-site <form> posts; JSON from another origin needs a CORS preflight we never grant
+            return 415, "Content-Type must be application/json"
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return 403, "cross-site request blocked"
+        origin = self.headers.get("Origin")   # browsers always send Origin on cross-origin POSTs; curl/scripts send none
+        if origin is not None:
+            same = urlparse(origin).netloc and urlparse(origin).netloc == self.headers.get("Host")
+            if not (same or origin.rstrip("/") in ALLOWED_ORIGINS):
+                return 403, "origin not allowed"
+        return None
+
     def do_POST(self):
         if self.path.split("?")[0] != "/api/clients/name": return self.send(404, b"not found", "text/plain")
+        bad = self.csrf_problem()
+        if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
         try:
             n = int(self.headers.get("Content-Length", 0))
             if n > 4096: raise ValueError("too large")

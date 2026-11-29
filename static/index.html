@@ -156,7 +156,7 @@ function startEdit(h,cell){
   const i=cell.querySelector('input'),[sv,cx]=cell.querySelectorAll('button');i.focus();i.select();
   const done=()=>{editing=null;renderClients()};
   const save=async()=>{try{const r=await fetch('/api/clients/name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host:h,name:i.value})});
-    if(r.ok)names=(await r.json()).names}catch(e){}done()};
+    if(r.ok)names=(await r.json()).names;else alert('Could not save name: '+((await r.json().catch(()=>({}))).error||r.status))}catch(e){alert('Could not save name: '+e)}done()};
   sv.onclick=save;cx.onclick=done;i.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape')done()};
 }
 $('cli').addEventListener('click',e=>{const b=e.target.closest('.edit');if(b)startEdit(b.dataset.h,b.closest('td'))});

@@ -70,6 +70,7 @@ Set these under `environment:` in `docker-compose.yml`.
 | `POLL_SECONDS` | `2` | How often the backend polls chrony and gpsd |
 | `DATA_DIR` | `/var/lib/chrony` | Where `client-names.json` is stored |
 | `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
+| `ALLOWED_ORIGINS` | none | Comma-separated extra origins allowed to rename clients from a browser, e.g. `https://ntp.example.lan`. Only needed behind a reverse proxy that rewrites the `Host` header |
 | `DEMO` | off | `1` runs the dashboard only, with simulated data (see Troubleshooting) |
 
 **chrony config.** The image ships a default at `config/chrony.conf`. To use your own, mount it over `/etc/chrony/chrony.conf` (the commented line in the compose file). The compose file's `./chrony-state` volume holds the drift file and client names.
@@ -93,7 +94,7 @@ Set these under `environment:` in `docker-compose.yml`.
 | Endpoint | Description |
 |---|---|
 | `GET /api/status` | Everything the UI shows: chrony, GPS, recent offset history, client names |
-| `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes |
+| `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes. Must be sent as `Content-Type: application/json`; browser requests must come from the dashboard's own origin (see Security notes) |
 | `GET /healthz` | Returns `ok` (used by the Docker health check) |
 
 ## Troubleshooting
@@ -124,6 +125,7 @@ docker exec homelab-ntp nslookup time.cloudflare.com
 ## Security notes
 
 - The dashboard has **no authentication**, and anyone who can reach it can rename clients. Keep it on a trusted LAN or put it behind a reverse proxy with auth.
+- **CSRF protection:** the rename endpoint rejects requests that aren't `application/json`, that carry a cross-site `Sec-Fetch-Site`, or whose `Origin` doesn't match the dashboard's own host (or `ALLOWED_ORIGINS`). This stops other websites from renaming your clients through your browser. Scripts without an `Origin` header (e.g. `curl -H 'Content-Type: application/json' ...`) still work. It does not replace authentication, and it can't stop DNS-rebinding attacks.
 - The default `chrony.conf` has `allow 0.0.0.0/0`, so the NTP server answers anyone who can reach UDP 123. Tighten it to your LAN (for example `allow 192.168.0.0/16`) if the host is internet-facing.
 - gpsd is bound to localhost unless you set `GPSD_LISTEN_ALL=1`.
 
