@@ -64,12 +64,17 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .sky th{position:sticky;top:0;background:var(--card)}
 .sky .tbl td,.sky .tbl th{padding:7px 5px;font-size:13px}
 .unres{color:var(--warn);font-weight:600}
+@media(max-width:600px){.tbl td,.tbl th{padding:7px 5px}.edit{padding:2px 3px}}
 @media(max-width:600px){.sky .tbl td,.sky .tbl th{padding:7px 4px;font-size:13px}.cdot{margin-right:5px}}
 .sky .cap{color:var(--mute);font-size:12px;text-align:center;margin-top:6px}
 .cdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}
 .cname{font-weight:600}.cip{color:var(--mute);font-size:12px}
 .edit{border:0;background:none;color:var(--mute);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}.edit:hover{background:var(--chip);color:var(--ink)}
-.ned{display:flex;gap:6px;align-items:center}
+.edit.del:hover{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
+.ned{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap;white-space:normal}
+.ned .danger{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}
+.cact{display:inline-flex;align-items:center;gap:10px;text-transform:none;letter-spacing:0}
+.cmsg{color:var(--mute);font-size:12px;margin-top:8px;min-height:1.2em}.cmsg.bad{color:var(--bad)}
 .ned input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--acc);border-radius:8px;padding:4px 8px;width:180px;max-width:100%}
 .ned button{font:inherit;border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:8px;padding:3px 10px;cursor:pointer}
 .sats div i{position:absolute;bottom:-16px;left:50%;transform:translateX(-50%);font-size:9px;color:var(--mute);font-style:normal}
@@ -116,9 +121,9 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
     <thead><tr><th>State</th><th>Source</th><th>Stratum</th><th>Reach</th><th>Last rx</th><th>Offset</th><th>± Error</th><th title="Estimated frequency offset of the local clock relative to this source (hover a value for skew and span)">Frequency</th><th title="Standard deviation of the offset samples">Std dev</th><th title="Samples kept for the regression; at least 3 are needed for stats">Samples</th></tr></thead>
     <tbody id="src"></tbody></table></div></div>
 
-  <div class="card c12"><div class="lbl">Clients <span id="cn"></span></div><div class="tbl"><table>
+  <div class="card c12"><div class="lbl"><span>Clients</span><span class="cact"><span id="cnorm"><span id="cn"></span> <button class="edit" id="clrAll" hidden>Delete all…</button></span><span class="ned" id="cconf" hidden></span></span></div><div class="tbl"><table>
     <thead><tr><th>Client</th><th>NTP requests</th><th>Dropped</th><th>Last seen</th></tr></thead>
-    <tbody id="cli"></tbody></table></div></div>
+    <tbody id="cli"></tbody></table></div><div class="cmsg" id="cmsg" role="status" aria-live="polite"></div></div>
 </div>
 </div>
 
@@ -218,9 +223,9 @@ function statCells(st){
 }
 function renderClients(){
   if(editing!==null||!last)return;           // don't clobber the input while typing
-  const cl=(last.chrony||{}).clients||[];$('cn').textContent=cl.length?cl.length+' shown':'';
+  const cl=(last.chrony||{}).clients||[];$('cn').textContent=cl.length?cl.length+' shown':'';$('clrAll').hidden=!(cl.length||Object.keys(names).length);
   $('cli').innerHTML=cl.map(x=>{const n=names[x.host];
-    return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}">✏️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null||x.last<0||x.last>=2147483648?'never':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
+    return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}" aria-label="${n?'Rename':'Name'} ${esc(x.host)}">✏️</button><button class="edit del" data-h="${esc(x.host)}" title="Delete this client…" aria-label="Delete ${esc(x.host)}">🗑️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null||x.last<0||x.last>=2147483648?'never':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
 }
 function startEdit(h,cell){
   editing=h;cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(h)}" value="${esc(names[h]||'')}"><button>Save</button><button data-x>Cancel</button></div>`;
@@ -230,7 +235,42 @@ function startEdit(h,cell){
     if(r.ok)names=(await r.json()).names;else alert('Could not save name: '+((await r.json().catch(()=>({}))).error||r.status))}catch(e){alert('Could not save name: '+e)}done()};
   sv.onclick=save;cx.onclick=done;i.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape')done()};
 }
-$('cli').addEventListener('click',e=>{const b=e.target.closest('.edit');if(b)startEdit(b.dataset.h,b.closest('td'))});
+let msgTimer=null;
+function flash(text,bad){const m=$('cmsg');m.textContent=text;m.className='cmsg'+(bad?' bad':'');clearTimeout(msgTimer);msgTimer=setTimeout(()=>{m.textContent=''},12000)}
+async function clientAction(url,body){
+  try{
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){flash('Could not delete: '+(d.error||('HTTP '+r.status)),true);return null}
+    names=d.names||names;return d;
+  }catch(e){flash('Could not delete: '+e,true);return null}
+}
+function dropLocally(hosts){   // remove rows right away; the next poll confirms
+  if(last&&last.chrony&&last.chrony.clients)last.chrony.clients=hosts?last.chrony.clients.filter(c=>!hosts.includes(c.host)):[];
+}
+function startDelete(h,cell){
+  editing=h;const label=names[h]?`${names[h]} (${h})`:h;
+  cell.innerHTML=`<div class="ned"><span>Delete <b>${esc(label)}</b>? <span class="cip">Removes its name and resets its statistics.</span></span><button class="danger">Delete</button><button>Cancel</button></div>`;
+  const [ok,cx]=cell.querySelectorAll('button');cx.focus();
+  const done=()=>{editing=null;renderClients()};
+  ok.onclick=async()=>{const d=await clientAction('/api/clients/delete',{host:h});
+    if(d){dropLocally([h]);flash(`Deleted ${label}. It will reappear, counting from zero, only if it sends new requests.`)}done();tick()};
+  cx.onclick=done;cell.onkeydown=e=>{if(e.key==='Escape')done()};
+}
+$('clrAll').onclick=()=>{
+  const n=((last&&last.chrony&&last.chrony.clients)||[]).length;editing='*';$('cnorm').hidden=true;$('cconf').hidden=false;
+  $('cconf').innerHTML=`<span>Delete ${n?`all ${n} client${n==1?'':'s'}`:'all clients'} and every saved name?</span><button class="danger">Delete all</button><button>Cancel</button>`;
+  const [ok,cx]=$('cconf').querySelectorAll('button');cx.focus();
+  const done=()=>{editing=null;$('cconf').hidden=true;$('cconf').innerHTML='';$('cnorm').hidden=false;renderClients()};
+  ok.onclick=async()=>{const d=await clientAction('/api/clients/clear',{});
+    if(d){dropLocally(null);
+      flash(d.chrony_reset?`Deleted ${d.cleared} client${d.cleared==1?'':'s'} and ${d.removed_names} name${d.removed_names==1?'':'s'}, and reset chrony's own client log.`
+        :`Deleted ${d.cleared} client${d.cleared==1?'':'s'} and ${d.removed_names} name${d.removed_names==1?'':'s'} from the dashboard. Chrony's own log was not reset${d.chrony_error?': '+d.chrony_error.slice(0,140):''}.`)}
+    done();tick()};
+  cx.onclick=done;$('cconf').onkeydown=e=>{if(e.key==='Escape')done()};
+};
+$('cli').addEventListener('click',e=>{const b=e.target.closest('.edit');if(!b)return;
+  if(b.classList.contains('del'))startDelete(b.dataset.h,b.closest('td'));else startEdit(b.dataset.h,b.closest('td'))});
 
 const RANGES={'1h':10000,'6h':30000,'24h':60000};   // how often each range is re-fetched (ms)
 let range=(()=>{try{const r=localStorage.getItem('range');return r in RANGES?r:'1h'}catch(e){return'1h'}})();

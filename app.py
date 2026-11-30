@@ -150,7 +150,7 @@ def read_chrony():
     out["warnings"] = list(dict.fromkeys(warns))   # de-duplicated, order kept
     return out
 
-# ---- client names (persisted JSON: {ip: name}) ----
+# ---- client names and deletions (persisted JSON) ----
 def _data_dir():
     for d in (os.environ.get("DATA_DIR"), "/var/lib/chrony", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")):
         if not d: continue
@@ -159,21 +159,108 @@ def _data_dir():
             if os.access(d, os.W_OK): return d
         except OSError: pass
     return "."
-NAMES_FILE = os.path.join(_data_dir(), "client-names.json")
-names, names_lock = {}, threading.Lock()
-try: names.update(json.load(open(NAMES_FILE)))
-except (OSError, ValueError): pass
+NAMES_FILE = os.path.join(_data_dir(), "client-names.json")            # {ip: name}
+BASELINES_FILE = os.path.join(_data_dir(), "client-baselines.json")    # {ip: {ntp, drops, srv, t}} for deleted clients
+names, baselines, names_lock = {}, {}, threading.Lock()
+
+def _is_int(v): return isinstance(v, int) and not isinstance(v, bool)
+def _valid_name(v): return isinstance(v, str)
+def _valid_baseline(v):
+    return isinstance(v, dict) and _is_int(v.get("ntp")) and _is_int(v.get("drops")) and (v.get("srv") is None or _is_int(v.get("srv"))) \
+        and isinstance(v.get("t"), (int, float))
+
+def _load_dict(path, valid):
+    try:
+        with open(path) as fh: d = json.load(fh)
+    except (OSError, ValueError): return {}
+    return {k: v for k, v in d.items() if isinstance(k, str) and valid(v)} if isinstance(d, dict) else {}
+
+def _atomic_write(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh: json.dump(obj, fh, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+def _persist():   # caller holds names_lock
+    _atomic_write(NAMES_FILE, names); _atomic_write(BASELINES_FILE, baselines)
+
+names.update(_load_dict(NAMES_FILE, _valid_name))
+baselines.update(_load_dict(BASELINES_FILE, _valid_baseline))
+for _h in [h for h, b in baselines.items() if b["t"] < time.time() - 90 * 86400]: del baselines[_h]   # forget stale tombstones
+
+def _transaction(mutate):
+    """Apply `mutate` to names/baselines and save them. If saving fails, restore the previous in-memory state, so the
+    dashboard never shows a change (a hidden client, a new name) that was not actually stored. Caller holds names_lock."""
+    old_names, old_baselines = dict(names), dict(baselines)
+    try:
+        result = mutate(); _persist(); return result
+    except OSError:
+        names.clear(); names.update(old_names); baselines.clear(); baselines.update(old_baselines)
+        raise
 
 def set_name(host, name):
     host, name = str(host).strip()[:64], " ".join(str(name).split())[:40]
     if not host: raise ValueError("host required")
-    with names_lock:
+    def mutate():
         if name: names[host] = name
         else: names.pop(host, None)
-        tmp = NAMES_FILE + ".tmp"
-        with open(tmp, "w") as fh: json.dump(names, fh, indent=1, sort_keys=True)
-        os.replace(tmp, NAMES_FILE)
         return dict(names)
+    with names_lock: return _transaction(mutate)
+
+# Deleting a client. chronyd keeps its client log in memory and can only reset it for ALL clients (`chronyc clients -r`),
+# never for one address. So a per-client delete removes the name and records a baseline of the client's current counters;
+# the client is then hidden, and shown again (counting from zero) only once it makes new requests.
+def _chrony_snapshot():
+    with lock:
+        ch = state.get("chrony") or {}
+        return list(ch.get("clients", [])), (ch.get("server") or {}).get("ntp_hits")
+
+def _baseline(c, srv): return dict(ntp=c["ntp"], drops=c["drops"], srv=srv, t=round(time.time(), 1))
+
+def forget_client(host):
+    host = str(host).strip()[:64]
+    if not host: raise ValueError("host required")
+    clients, srv = _chrony_snapshot()
+    cur = next((c for c in clients if c["host"] == host), None)
+    def mutate():
+        had_name = names.pop(host, None) is not None
+        if cur: baselines[host] = _baseline(cur, srv)
+        return dict(names=dict(names), hidden=cur is not None, removed_name=had_name)
+    with names_lock: return _transaction(mutate)
+
+def forget_all():
+    """Remove every name and reset every client's statistics: in chrony itself when possible, else only in the dashboard."""
+    clients, srv = _chrony_snapshot()
+    reset, err = False, None
+    if not DEMO:
+        try: chronyc("clients", "-r", numeric=True); reset = True      # needs chrony >= 3.4
+        except (RuntimeError, OSError) as e: err = str(e)
+    def mutate():
+        removed = len(names); names.clear(); baselines.clear()
+        if not reset: baselines.update({c["host"]: _baseline(c, srv) for c in clients})
+        return removed
+    with names_lock: removed = _transaction(mutate)
+    if reset:
+        with lock:                                                       # don't flash the old rows until the next poll
+            if state.get("chrony"): state["chrony"]["clients"] = []
+    return dict(names={}, cleared=len(clients), removed_names=removed, chrony_reset=reset, chrony_error=err)
+
+def visible_clients(clients, srv_now):
+    """Applies deletions: hides deleted clients and shows only the requests made since deletion."""
+    out, stale = [], []
+    with names_lock:
+        for c in clients:
+            n, d, b = c["ntp"], c["drops"], baselines.get(c["host"])
+            if b:
+                if n < b["ntp"] or d < b["drops"] or (srv_now is not None and b.get("srv") is not None and srv_now < b["srv"]):
+                    stale.append(c["host"])             # chronyd's counters restarted or were reset, the old baseline no longer applies
+                else: n, d = n - b["ntp"], d - b["drops"]
+            if n == 0 and d == 0: continue              # nothing (left) to show
+            out.append({**c, "ntp": n, "drops": d})
+        if stale:
+            for h in stale: baselines.pop(h, None)
+            try: _persist()
+            except OSError as e: log(f"cannot save client data: {e}")
+    return out
 
 # ---- offset history: down-sampled, persisted ----
 def _env_num(name, default):
@@ -329,6 +416,8 @@ def seed_demo_history(h, now=None):
         t = now - i * h.interval; off = demo_offset(t) * 1e6
         h.samples.append((round(t, 1), round(off, 3), round(off - 0.35, 3), round(off + 0.35, 3), round(demo_freq(t), 4)))
 
+_DEMO_T0 = time.time()
+
 def demo():
     t = time.time(); ph = t / 40
     off = demo_offset(t)
@@ -348,7 +437,7 @@ def demo():
                       stats=dict(np=2, span=130, freq_ppm=0.0, skew_ppm=2000000.0, std_dev=1.2e-3))],
         activity=dict(online=4, offline=0, burst_online=0, burst_offline=0, unresolved=1),
         server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0),
-        clients=[dict(host=h, ntp=n, drops=0, last=l) for h, n, l in [("192.168.1.20", 8421, 31), ("192.168.1.31", 3302, 58), ("10.0.0.7", 118, 412)]])
+        clients=[dict(host=h, ntp=n + int((t - _DEMO_T0) // k), drops=0, last=l) for h, n, l, k in [("192.168.1.20", 8421, 31, 20), ("192.168.1.31", 3302, 58, 45), ("10.0.0.7", 118, 412, 120)]])
     g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
              epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4)
     return ch, g
@@ -400,18 +489,27 @@ class H(BaseHTTPRequestHandler):
                 return 403, "origin not allowed"
         return None
 
+    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear")
+
     def do_POST(self):
-        if self.path.split("?")[0] != "/api/clients/name": return self.send(404, b"not found", "text/plain")
+        path = self.path.split("?")[0]
+        if path not in self.POST_ROUTES: return self.send(404, b"not found", "text/plain")
         bad = self.csrf_problem()
         if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
         try:
             n = int(self.headers.get("Content-Length", 0))
             if n > 4096: raise ValueError("too large")
             b = json.loads(self.rfile.read(n))
-            out = set_name(b["host"], b.get("name", ""))
-            self.send(200, json.dumps({"names": out}).encode(), "application/json")
+            if not isinstance(b, dict): raise ValueError("body must be a JSON object")
+            if path == "/api/clients/name": out = {"names": set_name(b["host"], b.get("name", ""))}
+            elif path == "/api/clients/delete": out = forget_client(b["host"])
+            else: out = forget_all()
+            self.send(200, json.dumps(out).encode(), "application/json")
         except (ValueError, KeyError, TypeError) as e:
             self.send(400, json.dumps({"error": str(e)}).encode(), "application/json")
+        except OSError as e:   # disk full / read-only volume: say so instead of dropping the connection
+            log(f"POST {path} failed: {e}")
+            self.send(500, json.dumps({"error": f"could not save: {e}"}).encode(), "application/json")
     def do_GET(self):
         try: self.route_get()
         except Exception as e:
@@ -421,7 +519,10 @@ class H(BaseHTTPRequestHandler):
     def route_get(self):
         p = self.path.split("?")[0]
         if p == "/api/status":
-            with lock: body = json.dumps({**state, "names": dict(names)}).encode()
+            with lock: snap = dict(state)
+            ch = snap.get("chrony") or {}
+            if "clients" in ch: snap["chrony"] = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
+            body = json.dumps({**snap, "names": dict(names)}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
@@ -430,11 +531,12 @@ class H(BaseHTTPRequestHandler):
         if p == "/healthz": return self.send(200, b"ok", "text/plain")
         if p in ASSETS:   # fixed whitelist, so no path from the request ever reaches the filesystem
             name, ctype = ASSETS[p]
-            try: body = open(os.path.join(STATIC, name), "rb").read()
+            try:
+                with open(os.path.join(STATIC, name), "rb") as fh: body = fh.read()
             except OSError: return self.send(404, b"not found", "text/plain")
             return self.send(200, body, ctype, cache="public, max-age=86400")
         if p in ("/", "/index.html"):
-            return self.send(200, open(os.path.join(STATIC, "index.html"), "rb").read(), "text/html; charset=utf-8")
+            with open(os.path.join(STATIC, "index.html"), "rb") as fh: return self.send(200, fh.read(), "text/html; charset=utf-8")
         self.send(404, b"not found", "text/plain")
 
 def _terminate(*_): raise SystemExit(0)   # lets `finally` below save history on `docker stop`

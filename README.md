@@ -19,7 +19,7 @@ It bundles three things, supervised by one tiny init script:
 - **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
 - **Sky view**: a polar plot of every satellite by azimuth and elevation (north up, zenith at the centre, horizon at the rim), colored by constellation, with a table of constellation, PRN, elevation, azimuth, signal strength and whether each satellite is used in the fix
 - **Time sources table** with chrony's selection state (selected, combined, excluded, falseticker...), plus per-source frequency, standard deviation and sample count, and a summary of how many sources are online, offline or still unresolved
-- **Clients table** with request/drop counts, and **editable client names** shown instead of IP addresses
+- **Clients table** with request/drop counts, **editable client names** shown instead of IP addresses, and the ability to **delete one client or all of them** together with their saved data
 - **Light on resources:** the page stops polling while its browser tab is hidden and refreshes immediately when you switch back (the server keeps recording history either way)
 - **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
 - Self-healing: if gpsd, chronyd or the dashboard crashes, it is restarted after 3 seconds
@@ -61,6 +61,10 @@ docker logs -f homelab-ntp
 
 **Offset history.** Pick 1h, 6h or 24h above the chart; your choice is remembered in the browser. Hover (or touch and drag) to see the exact values. The line is the average offset and the shaded band is the min–max within each point, so a brief spike is still visible on the 24h view, where each point averages 3 minutes. A break in the line means no data was collected then (for example while the container was stopped or chrony was failing). The chart refreshes every 10 s (1h), 30 s (6h) or 60 s (24h); the Offset card above it updates every 2 s. Both pause while the tab is hidden.
 
+**Deleting clients.** Click the 🗑️ next to a client and confirm. This removes its saved name and resets its statistics: the client disappears from the table and only comes back, counting from zero, if it sends new requests. **Delete all…** (top right of the Clients card) does the same for every client and also asks chrony to reset its own client log with `chronyc clients -r`. A message under the table tells you exactly what happened, including whether chrony's log was reset.
+
+What "delete" can and cannot do: chronyd keeps its client log in memory and can only reset it for all clients at once, never for a single address. So deleting one client hides it and its counters in the dashboard (the dashboard remembers the client's counters at that moment and subtracts them), but chrony itself still holds that client's entry until you use **Delete all…**, restart chronyd, or the entry ages out of chrony's log. If chrony restarts or its counters are reset, the dashboard notices and forgets the bookkeeping on its own. **Delete all…** needs chrony 3.4 or newer; on older versions, or if chronyc is denied, it still clears everything in the dashboard and says that chrony's own log was not reset. If the changes can't be saved to disk (full or read-only volume), nothing is changed and you see an error.
+
 **Naming clients.** Click the ✏️ next to any client, type a name, and press Enter (Esc cancels). Saving an empty name removes it. Names are keyed by IP address and stored in `client-names.json` inside the `./chrony-state` volume, so they survive restarts and rebuilds. Clients are shown by IP (not reverse-DNS) so a name always stays attached to the same device.
 
 **Reading the GPS card.** The legend shows `used/seen` satellites per constellation. In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
@@ -76,7 +80,7 @@ Set these under `environment:` in `docker-compose.yml`.
 | `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |
 | `GPSD_LISTEN_ALL` | off | Set to `1` to expose gpsd on `:2947` to other machines (otherwise localhost only) |
 | `POLL_SECONDS` | `2` | How often the backend polls chrony and gpsd |
-| `DATA_DIR` | `/var/lib/chrony` | Where `client-names.json` and `history.jsonl` are stored |
+| `DATA_DIR` | `/var/lib/chrony` | Where `client-names.json`, `client-baselines.json` (bookkeeping for deleted clients) and `history.jsonl` are stored |
 | `HISTORY_INTERVAL` | `10` | Seconds per stored history sample (polls within an interval are averaged) |
 | `HISTORY_PERSIST` | on | Set to `0` to keep history in memory only (nothing written to disk) |
 | `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
@@ -108,6 +112,8 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 | `GET /api/status` | Current chrony and GPS data, errors and client names (polled every 2 s) |
 | `GET /api/history?range=1h\|6h\|24h` | Offset history: `points` are `[time, mean_µs, min_µs, max_µs, freq_ppm]`, averaged into at most ~500 buckets of `bucket` seconds |
 | `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes. Must be sent as `Content-Type: application/json`; browser requests must come from the dashboard's own origin (see Security notes) |
+| `POST /api/clients/delete` | Body `{"host": "192.168.1.20"}`; removes the client's name and hides it until it sends new requests. Same `Content-Type` and origin rules as above. Returns `{names, hidden, removed_name}` |
+| `POST /api/clients/clear` | Body `{}`; deletes all clients and names and tries `chronyc clients -r`. Returns `{names, cleared, removed_names, chrony_reset, chrony_error}` |
 | `GET /healthz` | Returns `ok` (used by the Docker health check) |
 
 ## Troubleshooting
@@ -140,6 +146,10 @@ docker exec homelab-ntp chronyc ntpdata
 docker exec homelab-ntp nslookup time.cloudflare.com
 ```
 
+**A deleted client came back.** It sent new requests after you deleted it, which is expected: it reappears counting from zero. To stop a client from appearing at all, block it at chrony (`deny` in `chrony.conf`) or at your firewall; deleting only cleans up what is already recorded.
+
+**"Chrony's own log was not reset" after Delete all.** `chronyc clients -r` failed. The message includes chronyc's reason, typically an old chrony (before 3.4), or client logging being disabled (`noclientlog` in `chrony.conf`). The dashboard side was still cleared. Restarting the container also empties chrony's log.
+
 **Clients all show the same IP.** With published ports (bridge networking), Docker's NAT can hide the real client addresses. Use `network_mode: host` instead of `ports:` if you need real IPs, and remember the dashboard is then on whatever `PORT` is set.
 
 **Container shows `unhealthy`.** The health check requests `/healthz` on `PORT`. Make sure `PORT` matches the port the dashboard actually listens on.
@@ -147,7 +157,7 @@ docker exec homelab-ntp nslookup time.cloudflare.com
 ## Security notes
 
 - The dashboard has **no authentication**, and anyone who can reach it can rename clients. Keep it on a trusted LAN or put it behind a reverse proxy with auth.
-- **CSRF protection:** the rename endpoint rejects requests that aren't `application/json`, that carry a cross-site `Sec-Fetch-Site`, or whose `Origin` doesn't match the dashboard's own host (or `ALLOWED_ORIGINS`). This stops other websites from renaming your clients through your browser. Scripts without an `Origin` header (e.g. `curl -H 'Content-Type: application/json' ...`) still work. It does not replace authentication, and it can't stop DNS-rebinding attacks.
+- **CSRF protection:** the rename, delete and delete-all endpoints reject requests that aren't `application/json`, that carry a cross-site `Sec-Fetch-Site`, or whose `Origin` doesn't match the dashboard's own host (or `ALLOWED_ORIGINS`). This stops other websites from renaming your clients through your browser. Scripts without an `Origin` header (e.g. `curl -H 'Content-Type: application/json' ...`) still work. It does not replace authentication, and it can't stop DNS-rebinding attacks.
 - The default `chrony.conf` has `allow 0.0.0.0/0`, so the NTP server answers anyone who can reach UDP 123. Tighten it to your LAN (for example `allow 192.168.0.0/16`) if the host is internet-facing.
 - gpsd is bound to localhost unless you set `GPSD_LISTEN_ALL=1`.
 
