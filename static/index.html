@@ -21,12 +21,19 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:background .2s,color .2s}
 .wrap{max-width:1180px;margin:0 auto;padding:20px 16px 48px}
 header{display:flex;align-items:center;gap:12px;margin-bottom:18px}
-h1{font-size:18px;margin:0;font-weight:650;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+h1{white-space:nowrap;font-size:18px;margin:0;font-weight:650;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
 .logo{width:30px;height:30px;border-radius:8px;display:block}
 .sp{flex:1}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;background:var(--chip);color:var(--mute);font-size:12px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;background:var(--chip);color:var(--mute);font-size:12px;white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}
 .dot.ok{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+button.pill{border:0;font:inherit;font-size:12px;cursor:pointer}
+@media(max-width:600px){.pt{display:none}header{gap:8px}}
+@media(max-width:340px){#liveTxt{display:none}}
+button.pill:disabled{cursor:default;opacity:.85}
+button.pill:not(:disabled):hover{color:var(--ink)}
+button.pill:focus-visible{outline:2px solid var(--acc)}
+.pill.alarm{background:color-mix(in srgb,var(--bad) 16%,var(--chip));color:var(--ink)}
 button.t{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;width:36px;height:36px;cursor:pointer;font-size:16px;box-shadow:var(--shadow)}
 .grid{display:grid;gap:14px;grid-template-columns:repeat(12,1fr)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:var(--shadow);min-width:0}
@@ -89,6 +96,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 <header>
   <h1><img class="logo" src="/icon.svg" alt="" width="30" height="30">homelab-ntp</h1><span class="pill" id="demo" hidden>demo data</span>
   <div class="sp"></div>
+  <button class="pill" id="alertPill" type="button" hidden></button>
   <span class="pill"><span class="dot" id="live"></span><span id="liveTxt">connecting…</span></span>
   <button class="t" id="theme" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
 </header>
@@ -152,6 +160,7 @@ const SRC_TAG={'*':['selected','sel'],'+':['combined','cmb'],'-':['excluded','']
 function render(d){
   const c=d.chrony||{},t=c.tracking,g=d.gps||{};
   $('demo').hidden=!d.demo;
+  renderAlerts(d.alerts);
   status=d;applyStatus();
   const w=(c.warnings||[]);$('warn').hidden=!w.length;$('warn').textContent=w.length?'⚠ '+w.slice(0,3).join(' · ')+(w.length>3?` (+${w.length-3} more)`:''):'';
   if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
@@ -221,6 +230,29 @@ function statCells(st){
   const ok=st.np>=3;
   return `<td title="${ok?`skew ±${st.skew_ppm.toFixed(3)} ppm · over ${span(st.span)}`:'Not enough samples yet'}">${ok?(st.freq_ppm>=0?'+':'')+st.freq_ppm.toFixed(3)+' ppm':'–'}</td><td>${ok?dstr(st.std_dev):'–'}</td><td>${st.np}</td>`;
 }
+// Telegram alerts: header pill = status, click = send a test message
+let alertFlashUntil=0,alertCfg=false;
+function renderAlerts(al){
+  const b=$('alertPill');if(!al){return}b.hidden=false;alertCfg=!!al.configured;
+  if(Date.now()<alertFlashUntil)return;                      // showing the result of a test message
+  b.disabled=!al.configured;
+  if(!al.configured){b.className='pill';b.innerHTML='🔕<span class="pt"> alerts off</span>';b.title='Telegram alerts are off. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to enable them (see the README).';return}
+  const act=al.active||[];b.className='pill'+(act.length?' alarm':'');
+  b.innerHTML='🔔<span class="pt"> Telegram</span>'+(act.length?` · <b>${act.length}<span class="pt"> active</span></b>`:'')+(al.last_error?' <span style="color:var(--bad)">⚠<span class="pt"> send failing</span></span>':'');
+  b.title=['Telegram alerts on. Watching: '+(al.monitoring||[]).join(', ')+'.',
+    al.grace_left>0?`Startup grace: no alerts for another ${span(al.grace_left)}.`:'',
+    ...act.map(a=>`ACTIVE since ${new Date(a.since*1000).toLocaleTimeString()}: ${a.title}. ${a.detail}`),
+    al.last_error?'Last send error: '+al.last_error:'', al.queued?`${al.queued} message(s) waiting to be delivered.`:'',
+    'Click to send a test message.'].filter(Boolean).join('\n');
+}
+$('alertPill').addEventListener('click',async()=>{
+  if(!alertCfg)return;const b=$('alertPill');b.disabled=true;b.className='pill';b.textContent='Sending test…';alertFlashUntil=Date.now()+60000;
+  let txt,ok=false;
+  try{const r=await fetch('/api/alerts/test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json().catch(()=>({}));
+    ok=r.ok&&d.ok;txt=ok?'✓ Test message sent':'✗ '+String(d.error||('HTTP '+r.status)).slice(0,90)}catch(e){txt='✗ '+e}
+  b.textContent=txt;b.style.color=ok?'var(--ok)':'var(--bad)';
+  alertFlashUntil=Date.now()+7000;setTimeout(()=>{b.style.color='';alertFlashUntil=0;b.disabled=false;tick()},7000);
+});
 function renderClients(){
   if(editing!==null||!last)return;           // don't clobber the input while typing
   const cl=(last.chrony||{}).clients||[];$('cn').textContent=cl.length?cl.length+' shown':'';$('clrAll').hidden=!(cl.length||Object.keys(names).length);

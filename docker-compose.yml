@@ -12,6 +12,10 @@ services:
       - PORT=5433
       # - GPS_DEVICE=/dev/ttyACM0
       # - CHRONYD_ARGS=-d -x      # drop -x to let chrony discipline the host clock
+      # --- Telegram alerts (lost sync / lost GPS fix / falseticker); see README ---
+      # - TELEGRAM_BOT_TOKEN=123456:ABC...
+      # - TELEGRAM_CHAT_ID=123456789
+      # - ALERT_URL=http://ntp.lan:5433   # optional link added to each alert
       # - GPSD_LISTEN_ALL=1       # expose gpsd on :2947 to other machines
     volumes:
       - ./chrony-state:/var/lib/chrony

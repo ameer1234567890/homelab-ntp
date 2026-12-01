@@ -4,6 +4,7 @@ import json, math, os, random, re, shutil, signal, socket, subprocess, sys, thre
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+import alerts
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
@@ -263,8 +264,8 @@ def visible_clients(clients, srv_now):
     return out
 
 # ---- offset history: down-sampled, persisted ----
-def _env_num(name, default):
-    try: return max(1, int(float(os.environ.get(name, default))))
+def _env_num(name, default, lo=1):
+    try: return max(lo, int(float(os.environ.get(name, default))))
     except ValueError: return default
 HISTORY_INTERVAL = _env_num("HISTORY_INTERVAL", 10)               # seconds per stored sample
 HISTORY_PERSIST = os.environ.get("HISTORY_PERSIST", "1") != "0"
@@ -349,6 +350,35 @@ class History:
         return dict(span=span, now=round(now, 1), interval=self.interval, bucket=bucket, points=out)
 
 HISTORY = History(os.path.join(_data_dir(), "history.jsonl") if HISTORY_PERSIST and not DEMO else None, HISTORY_INTERVAL)
+
+# ---- Telegram alerts (see alerts.py) ----
+ALERT_ON = {x.strip() for x in os.environ.get("ALERT_ON", "sync,gps,falseticker").split(",") if x.strip()}
+GPS_DEVICE = os.environ.get("GPS_DEVICE", "/dev/ttyACM0")
+_gps_alert = os.environ.get("ALERT_GPS", "auto").strip().lower()      # auto: only when a GPS device is present (or gpsd is remote)
+GPS_EXPECTED = True if _gps_alert == "on" else False if _gps_alert == "off" else (os.path.exists(GPS_DEVICE) or GPSD[0] not in ("127.0.0.1", "localhost"))
+TELEGRAM = alerts.Telegram(alerts.secret("TELEGRAM_BOT_TOKEN"), alerts.secret("TELEGRAM_CHAT_ID"),
+                           api=os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org"), log=log)
+ALERT_NAME = os.environ.get("ALERT_NAME") or socket.gethostname()
+ALERTS = alerts.Alerts(send=TELEGRAM.enqueue, name=ALERT_NAME, after=_env_num("ALERT_AFTER", 60, 0),
+                       recover_after=_env_num("ALERT_RECOVER_AFTER", 30, 0), grace=_env_num("ALERT_STARTUP_GRACE", 600, 0),
+                       repeat=_env_num("ALERT_REPEAT_MINUTES", 0, 0) * 60, url=os.environ.get("ALERT_URL", ""),
+                       store=os.path.join(_data_dir(), "alerts-active.json"), log=log)
+_last_test = [0.0]
+
+def alert_tick():
+    """Judge the current state and let the alert state machine announce changes. Never raises."""
+    if DEMO or not TELEGRAM.configured: return
+    try:
+        with lock: snap = dict(state)
+        res = alerts.evaluate(snap, ALERT_ON, GPS_EXPECTED)
+        if res: ALERTS.update(*res)
+    except Exception as e: log(f"alerts: evaluation failed: {e!r}")
+
+def alert_status():
+    on = TELEGRAM.configured
+    return dict(configured=on, monitoring=[c for c in ("sync", "gps", "falseticker") if c in ALERT_ON and (c != "gps" or GPS_EXPECTED)],
+                active=ALERTS.active() if on else [], last_sent=TELEGRAM.last_sent, last_error=TELEGRAM.last_error,
+                queued=TELEGRAM.q.qsize(), grace_left=max(0, int(ALERTS.grace - (time.time() - ALERTS.t0))) if on else 0)
 
 # ---- GNSS constellation names ----
 GNSS = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 4: "IMES", 5: "QZSS", 6: "GLONASS", 7: "NavIC"}
@@ -465,7 +495,7 @@ def poll_once():
 def poller():
     last_flush = time.time()
     while True:
-        poll_once()
+        poll_once(); alert_tick()
         if time.time() - last_flush >= 60: HISTORY.flush(); last_flush = time.time()
         time.sleep(POLL)
 
@@ -489,7 +519,7 @@ class H(BaseHTTPRequestHandler):
                 return 403, "origin not allowed"
         return None
 
-    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear")
+    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear", "/api/alerts/test")
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -503,6 +533,11 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(b, dict): raise ValueError("body must be a JSON object")
             if path == "/api/clients/name": out = {"names": set_name(b["host"], b.get("name", ""))}
             elif path == "/api/clients/delete": out = forget_client(b["host"])
+            elif path == "/api/alerts/test":
+                if not TELEGRAM.configured: raise ValueError("Telegram is not configured: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
+                if time.time() - _last_test[0] < 5: return self.send(429, json.dumps({"error": "wait a few seconds between tests"}).encode(), "application/json")
+                _last_test[0] = time.time()
+                out = TELEGRAM.send_test(f"✅ <b>{alerts.html.escape(ALERT_NAME)}</b> · test alert\nTelegram alerts are working.")
             else: out = forget_all()
             self.send(200, json.dumps(out).encode(), "application/json")
         except (ValueError, KeyError, TypeError) as e:
@@ -522,7 +557,7 @@ class H(BaseHTTPRequestHandler):
             with lock: snap = dict(state)
             ch = snap.get("chrony") or {}
             if "clients" in ch: snap["chrony"] = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
-            body = json.dumps({**snap, "names": dict(names)}).encode()
+            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status()}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]

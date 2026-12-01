@@ -21,6 +21,7 @@ It bundles three things, supervised by one tiny init script:
 - **Time sources table** with chrony's selection state (selected, combined, excluded, falseticker...), plus per-source frequency, standard deviation and sample count, and a summary of how many sources are online, offline or still unresolved
 - **Clients table** with request/drop counts, **editable client names** shown instead of IP addresses, and the ability to **delete one client or all of them** together with their saved data
 - **Light on resources:** the page stops polling while its browser tab is hidden and refreshes immediately when you switch back (the server keeps recording history either way)
+- **Telegram alerts** when time sync is lost, the GPS fix is lost, or chrony flags a source as a falseticker, with recovery messages, flap protection and retry when the internet is down (see below)
 - **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
 - Self-healing: if gpsd, chronyd or the dashboard crashes, it is restarted after 3 seconds
 
@@ -69,6 +70,46 @@ What "delete" can and cannot do: chronyd keeps its client log in memory and can 
 
 **Reading the GPS card.** The legend shows `used/seen` satellites per constellation. In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
 
+## Telegram alerts
+
+homelab-ntp can message you on Telegram when something goes wrong. It is off until you give it a bot token and chat ID.
+
+**What triggers an alert**
+
+| Alert | Fires when |
+|---|---|
+| 🔴 **Time sync lost** | chrony reports "Not synchronised", no source is selected, chrony has fallen back to its local clock (`local stratum 1` makes it claim stratum 1 even with no real source), or the dashboard cannot read chrony at all |
+| 🔴 **GPS fix lost** | gpsd is not responding, has stopped sending updates, or the receiver has no fix. Only when a GPS device is present (`ALERT_GPS=auto`) |
+| 🔴 **Falseticker: *source*** | chrony excludes a source because its time disagrees with the others (one alert per source) |
+
+Each comes with a 🟢 message when it clears, saying how long it lasted.
+
+**Set it up**
+
+1. In Telegram, talk to [@BotFather](https://t.me/BotFather), send `/newbot`, and copy the token it gives you.
+2. Open a chat with your new bot and press **Start**, or add the bot to a group. (A bot cannot message you first.)
+3. Find the chat ID: send the bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser and look for `"chat":{"id":123456789`. Group IDs are negative. Treat the token like a password.
+4. Add both to the compose file and restart:
+
+```yaml
+    environment:
+      - TELEGRAM_BOT_TOKEN=123456:ABC-your-token
+      - TELEGRAM_CHAT_ID=123456789
+```
+
+   To keep the token out of the compose file, use files instead (for example Docker secrets): set `TELEGRAM_BOT_TOKEN_FILE=/run/secrets/telegram_token` and `TELEGRAM_CHAT_ID_FILE=...`.
+5. Check the **🔔 Telegram** pill in the dashboard header, and click it to send a test message. It shows ✓ or the exact error. Hover it to see what is being watched and any active alerts.
+
+**Designed not to cry wolf**
+
+- A problem must last **60 s** (`ALERT_AFTER`) before you hear about it, and must be gone for **30 s** (`ALERT_RECOVER_AFTER`) before the 🟢 message. A flapping source produces one alert, not a stream.
+- **No alerts for the first 10 minutes** after the container starts (`ALERT_STARTUP_GRACE`), because chrony needs a while to pick a source and a GPS needs time for its first fix.
+- Nothing repeats while a problem lasts, unless you set `ALERT_REPEAT_MINUTES` for reminders.
+- Active alerts are saved to `alerts-active.json`. If the container restarts mid-problem you are not alerted twice, and you still get the 🟢 message when it clears.
+- If sync is lost because the internet is down, Telegram may be unreachable too. Messages are queued and retried with growing delays for up to 6 hours, then delivered with a note of when they actually happened. Permanent errors (wrong token, bot blocked) are not retried; they appear on the pill as ⚠ and in `docker logs`.
+
+**Limits.** Alerts come from the dashboard process itself, so if the whole host or container is down, you hear nothing. For that, use an external check (an uptime monitor pinging `/healthz`, or a heartbeat service). Messages travel through Telegram's servers, so they contain your hostname and source names. The `ALERT_NAME` setting can change the hostname shown.
+
 ## Configuration
 
 Set these under `environment:` in `docker-compose.yml`.
@@ -85,6 +126,15 @@ Set these under `environment:` in `docker-compose.yml`.
 | `HISTORY_PERSIST` | on | Set to `0` to keep history in memory only (nothing written to disk) |
 | `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
 | `ALLOWED_ORIGINS` | none | Comma-separated extra origins allowed to rename clients from a browser, e.g. `https://ntp.example.lan`. Only needed behind a reverse proxy that rewrites the `Host` header |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | unset | Enable Telegram alerts. Either can instead be given as `..._FILE` pointing at a file (Docker secrets) |
+| `ALERT_ON` | `sync,gps,falseticker` | Which alert types are active |
+| `ALERT_GPS` | `auto` | `auto`: GPS alerts only if a GPS device exists (or gpsd is remote); `on` / `off` to force |
+| `ALERT_NAME` | container hostname | Name shown in messages |
+| `ALERT_URL` | none | Adds an "Open dashboard" link to each message, e.g. `http://ntp.lan:5433` |
+| `ALERT_AFTER` / `ALERT_RECOVER_AFTER` | `60` / `30` | Seconds a problem must last, and be gone, before a message is sent |
+| `ALERT_STARTUP_GRACE` | `600` | Seconds after start during which nothing is judged |
+| `ALERT_REPEAT_MINUTES` | `0` | Send a reminder this often while a problem lasts (0 = never) |
+| `TELEGRAM_API_URL` | `https://api.telegram.org` | Bot API endpoint, for a proxy or self-hosted Bot API server |
 | `DEMO` | off | `1` runs the dashboard only, with simulated data (see Troubleshooting) |
 
 **chrony config.** The image ships a default at `config/chrony.conf`. To use your own, mount it over `/etc/chrony/chrony.conf` (the commented line in the compose file). The compose file's `./chrony-state` volume holds the drift file and client names.
@@ -109,10 +159,11 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/status` | Current chrony and GPS data, errors and client names (polled every 2 s) |
+| `GET /api/status` | Current chrony and GPS data, errors, client names and alert status (`alerts`: configured, monitoring, active alerts, last error; never the token or chat ID) |
 | `GET /api/history?range=1h\|6h\|24h` | Offset history: `points` are `[time, mean_µs, min_µs, max_µs, freq_ppm]`, averaged into at most ~500 buckets of `bucket` seconds |
 | `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes. Must be sent as `Content-Type: application/json`; browser requests must come from the dashboard's own origin (see Security notes) |
 | `POST /api/clients/delete` | Body `{"host": "192.168.1.20"}`; removes the client's name and hides it until it sends new requests. Same `Content-Type` and origin rules as above. Returns `{names, hidden, removed_name}` |
+| `POST /api/alerts/test` | Body `{}`; sends a test message to Telegram. Returns `{ok, error}`. Same origin rules as above, and limited to one per 5 s |
 | `POST /api/clients/clear` | Body `{}`; deletes all clients and names and tries `chronyc clients -r`. Returns `{names, cleared, removed_names, chrony_reset, chrony_error}` |
 | `GET /healthz` | Returns `ok` (used by the Docker health check) |
 
@@ -150,6 +201,12 @@ docker exec homelab-ntp nslookup time.cloudflare.com
 
 **"Chrony's own log was not reset" after Delete all.** `chronyc clients -r` failed. The message includes chronyc's reason, typically an old chrony (before 3.4), or client logging being disabled (`noclientlog` in `chrony.conf`). The dashboard side was still cleared. Restarting the container also empties chrony's log.
 
+**The pill says "alerts off".** `TELEGRAM_BOT_TOKEN` or `TELEGRAM_CHAT_ID` is empty or missing in the container: check with `docker exec homelab-ntp env | grep -c TELEGRAM`, and recreate the container after editing compose (`docker compose up -d`).
+
+**The test message fails.** The pill shows Telegram's reason. `401` or `404`: wrong or revoked token. `400 chat not found`: wrong chat ID, or you never pressed Start on the bot (or the bot is not in the group). `403`: you blocked the bot or it was removed. `cannot reach Telegram`: the container has no internet or DNS access.
+
+**A real problem produced no message.** Check, in order: the pill is 🔔 (not 🔕); the startup grace period has passed (hover the pill); the problem lasted longer than `ALERT_AFTER`; for GPS alerts, that the container sees a GPS device (otherwise `ALERT_GPS=auto` disables them; use `ALERT_GPS=on`); and the pill does not show ⚠ (delivery failing).
+
 **Clients all show the same IP.** With published ports (bridge networking), Docker's NAT can hide the real client addresses. Use `network_mode: host` instead of `ports:` if you need real IPs, and remember the dashboard is then on whatever `PORT` is set.
 
 **Container shows `unhealthy`.** The health check requests `/healthz` on `PORT`. Make sure `PORT` matches the port the dashboard actually listens on.
@@ -160,6 +217,7 @@ docker exec homelab-ntp nslookup time.cloudflare.com
 - **CSRF protection:** the rename, delete and delete-all endpoints reject requests that aren't `application/json`, that carry a cross-site `Sec-Fetch-Site`, or whose `Origin` doesn't match the dashboard's own host (or `ALLOWED_ORIGINS`). This stops other websites from renaming your clients through your browser. Scripts without an `Origin` header (e.g. `curl -H 'Content-Type: application/json' ...`) still work. It does not replace authentication, and it can't stop DNS-rebinding attacks.
 - The default `chrony.conf` has `allow 0.0.0.0/0`, so the NTP server answers anyone who can reach UDP 123. Tighten it to your LAN (for example `allow 192.168.0.0/16`) if the host is internet-facing.
 - gpsd is bound to localhost unless you set `GPSD_LISTEN_ALL=1`.
+- The Telegram bot token is read from the environment or a file, is never sent to the browser or returned by the API, and is masked if it ever appears in an error message or log. Anyone who can reach the dashboard can trigger a test message (at most one per 5 seconds), but cannot read or change the token.
 
 ## Development
 
@@ -180,9 +238,10 @@ Layout:
 ```
 app.py           backend + JSON API
 supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
+alerts.py        Telegram alerts: conditions, debounce state machine, delivery
 static/index.html  the whole UI (HTML, CSS, JS in one file)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
-tests/           unit tests (parsing, poller, history)
+tests/           unit tests (parsing, poller, history, clients, alerts)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml
 ```
