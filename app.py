@@ -4,7 +4,7 @@ import json, math, os, random, re, shutil, signal, socket, subprocess, sys, thre
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-import alerts
+import alerts, sourcenames
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
@@ -118,10 +118,11 @@ def parse_clients(rows):
         except ParseError as e: warns.append(str(e))
     return out[:50], warns
 
-def chronyc(*args, numeric=False):
+def chronyc(*args, numeric=False, original=False):
+    """numeric: print IP addresses (-n, no slow reverse DNS). original: print names as written in chrony.conf (-N)."""
     cmd = " ".join(args)
     try:
-        r = subprocess.run(["chronyc", *(["-n"] if numeric else []), "-c", *args], capture_output=True, text=True, timeout=5)
+        r = subprocess.run(["chronyc", *(["-n"] if numeric else []), *(["-N"] if original else []), "-c", *args], capture_output=True, text=True, timeout=5)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"chronyc {cmd} timed out after 5s") from None
     if r.returncode != 0:
@@ -134,12 +135,32 @@ def chrony_version():
         return (r.stdout or r.stderr).strip().splitlines()[0]
     except Exception: return None
 
+HOST_CACHE, HOSTS_AT, HOSTS_BACKOFF = {}, [0.0], [0.0]   # source IP -> name from chrony.conf (`chronyc -N`, chrony >= 4.0)
+
+def source_hosts(rows):
+    """Names from chrony.conf for the sources in `rows` (parsed `chronyc -n -c sources`). `-N` is only asked for when a source
+    is new to us, and otherwise every minute; the answer is cached, so a failed or racy lookup never loses names.
+    If chronyc refuses (too old, or denied) we stop asking for a minute instead of retrying on every poll."""
+    now = time.time()
+    ips = [r[2] for r in rows if len(r) > 2 and sourcenames.is_ip(r[2])]
+    if (any(ip not in HOST_CACHE for ip in ips) or now - HOSTS_AT[0] > 60) and now >= HOSTS_BACKOFF[0]:
+        try:
+            mapping = sourcenames.join_names(rows, chronyc("sources", original=True))
+            if mapping is not None: HOST_CACHE.update(mapping); HOSTS_AT[0] = now   # None: sources changed in between, retry next poll
+        except RuntimeError: HOSTS_BACKOFF[0] = now + 60; HOSTS_AT[0] = now
+        if len(HOST_CACHE) > 200:
+            for k in [k for k in HOST_CACHE if k not in ips]: del HOST_CACHE[k]
+    return HOST_CACHE
+
 def read_chrony():
     """tracking/sources are essential (errors abort the poll); sourcestats/activity/serverstats/clients degrade to warnings."""
     out, warns = {}, []
-    out["tracking"] = parse_tracking(chronyc("tracking"))
-    out["sources"], w = parse_sources(chronyc("sources")); warns += w
-    try: stats, w = parse_sourcestats(chronyc("sourcestats")); warns += w
+    out["tracking"] = parse_tracking(chronyc("tracking", numeric=True))
+    rows = chronyc("sources", numeric=True)
+    out["sources"], w = parse_sources(rows); warns += w
+    hosts = source_hosts(rows)
+    for src in out["sources"]: src["host"] = hosts.get(src["name"], src["name"])
+    try: stats, w = parse_sourcestats(chronyc("sourcestats", numeric=True)); warns += w
     except (ParseError, RuntimeError) as e: stats = {}; warns.append(str(e))
     for src in out["sources"]: src["stats"] = stats.get(src["name"])        # None until chrony has stats for it
     try: out["activity"] = parse_activity(chronyc("activity"))
@@ -162,7 +183,8 @@ def _data_dir():
     return "."
 NAMES_FILE = os.path.join(_data_dir(), "client-names.json")            # {ip: name}
 BASELINES_FILE = os.path.join(_data_dir(), "client-baselines.json")    # {ip: {ntp, drops, srv, t}} for deleted clients
-names, baselines, names_lock = {}, {}, threading.Lock()
+SOURCE_NAMES_FILE = os.path.join(_data_dir(), "source-names.json")      # {key: custom name} for time sources
+names, baselines, source_names, names_lock = {}, {}, {}, threading.Lock()
 
 def _is_int(v): return isinstance(v, int) and not isinstance(v, bool)
 def _valid_name(v): return isinstance(v, str)
@@ -182,20 +204,21 @@ def _atomic_write(path, obj):
     os.replace(tmp, path)
 
 def _persist():   # caller holds names_lock
-    _atomic_write(NAMES_FILE, names); _atomic_write(BASELINES_FILE, baselines)
+    _atomic_write(NAMES_FILE, names); _atomic_write(BASELINES_FILE, baselines); _atomic_write(SOURCE_NAMES_FILE, source_names)
 
 names.update(_load_dict(NAMES_FILE, _valid_name))
 baselines.update(_load_dict(BASELINES_FILE, _valid_baseline))
+source_names.update(_load_dict(SOURCE_NAMES_FILE, _valid_name))
 for _h in [h for h, b in baselines.items() if b["t"] < time.time() - 90 * 86400]: del baselines[_h]   # forget stale tombstones
 
 def _transaction(mutate):
     """Apply `mutate` to names/baselines and save them. If saving fails, restore the previous in-memory state, so the
     dashboard never shows a change (a hidden client, a new name) that was not actually stored. Caller holds names_lock."""
-    old_names, old_baselines = dict(names), dict(baselines)
+    old = [(d, dict(d)) for d in (names, baselines, source_names)]
     try:
         result = mutate(); _persist(); return result
     except OSError:
-        names.clear(); names.update(old_names); baselines.clear(); baselines.update(old_baselines)
+        for d, saved in old: d.clear(); d.update(saved)
         raise
 
 def set_name(host, name):
@@ -206,6 +229,27 @@ def set_name(host, name):
         else: names.pop(host, None)
         return dict(names)
     with names_lock: return _transaction(mutate)
+
+def set_source_name(key, name):
+    key, name = str(key).strip()[:128], " ".join(str(name).split())[:40]
+    if not key: raise ValueError("key required")
+    def mutate():
+        if name: source_names[key] = name
+        else: source_names.pop(key, None)
+        return dict(source_names)
+    with names_lock: return _transaction(mutate)
+
+def decorate_chrony(ch):
+    """Copy of chrony's data with friendly source names applied (display/key/ip per source, ref_display for the reference)."""
+    if not ch.get("sources") and not ch.get("tracking"): return ch
+    with names_lock: overrides = dict(source_names)
+    srcs = sourcenames.decorate(ch.get("sources") or [], overrides)
+    out = {**ch, "sources": srcs}
+    t = ch.get("tracking")
+    if t:
+        ref = next((x for x in srcs if x["name"] == t.get("refid")), None)
+        out["tracking"] = {**t, "ref_display": ref["display"] if ref else None}
+    return out
 
 # Deleting a client. chronyd keeps its client log in memory and can only reset it for ALL clients (`chronyc clients -r`),
 # never for one address. So a per-client delete removes the name and records a baseline of the client's current counters;
@@ -370,6 +414,7 @@ def alert_tick():
     if DEMO or not TELEGRAM.configured: return
     try:
         with lock: snap = dict(state)
+        snap["chrony"] = decorate_chrony(snap.get("chrony") or {})
         res = alerts.evaluate(snap, ALERT_ON, GPS_EXPECTED)
         if res: ALERTS.update(*res)
     except Exception as e: log(f"alerts: evaluation failed: {e!r}")
@@ -459,13 +504,15 @@ def demo():
               skew=0.012, root_delay=1.2e-4, root_disp=2.1e-4, interval=16, leap="Normal"),
         sources=[dict(mode="#", state="*", name="GPS", stratum=0, poll=4, reach="377", lastrx=3, offset=off, error=1e-4,
                       stats=dict(np=30, span=480, freq_ppm=0.004, skew_ppm=0.021, std_dev=9.5e-5)),
-                 dict(mode="^", state="+", name="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=21, offset=2.1e-4, error=2e-3,
+                 dict(mode="^", state="+", name="162.159.200.1", host="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=21, offset=2.1e-4, error=2e-3,
                       stats=dict(np=24, span=1536, freq_ppm=-0.113, skew_ppm=0.092, std_dev=3.1e-4)),
-                 dict(mode="^", state="+", name="time.google.com", stratum=1, poll=6, reach="377", lastrx=40, offset=-1.4e-4, error=1.8e-3,
+                 dict(mode="^", state="+", name="216.239.35.0", host="time.google.com", stratum=1, poll=6, reach="377", lastrx=40, offset=-1.4e-4, error=1.8e-3,
                       stats=dict(np=18, span=1210, freq_ppm=0.207, skew_ppm=0.145, std_dev=4.8e-4)),
-                 dict(mode="^", state="-", name="ntp1.us.pool.example", stratum=2, poll=7, reach="376", lastrx=88, offset=9.0e-4, error=5e-3,
-                      stats=dict(np=2, span=130, freq_ppm=0.0, skew_ppm=2000000.0, std_dev=1.2e-3))],
-        activity=dict(online=4, offline=0, burst_online=0, burst_offline=0, unresolved=1),
+                 dict(mode="^", state="-", name="185.125.190.57", host="us.pool.ntp.org", stratum=2, poll=7, reach="376", lastrx=88, offset=9.0e-4, error=5e-3,
+                      stats=dict(np=2, span=130, freq_ppm=0.0, skew_ppm=2000000.0, std_dev=1.2e-3)),
+                 dict(mode="^", state="+", name="192.168.1.1", host="192.168.1.1", stratum=2, poll=6, reach="377", lastrx=12, offset=3.0e-4, error=1.5e-3,
+                      stats=dict(np=20, span=1300, freq_ppm=0.031, skew_ppm=0.07, std_dev=2.2e-4))],
+        activity=dict(online=5, offline=0, burst_online=0, burst_offline=0, unresolved=1),
         server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0),
         clients=[dict(host=h, ntp=n + int((t - _DEMO_T0) // k), drops=0, last=l) for h, n, l, k in [("192.168.1.20", 8421, 31, 20), ("192.168.1.31", 3302, 58, 45), ("10.0.0.7", 118, 412, 120)]])
     g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -519,7 +566,7 @@ class H(BaseHTTPRequestHandler):
                 return 403, "origin not allowed"
         return None
 
-    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear", "/api/alerts/test")
+    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear", "/api/alerts/test", "/api/sources/name")
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -532,6 +579,7 @@ class H(BaseHTTPRequestHandler):
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError("body must be a JSON object")
             if path == "/api/clients/name": out = {"names": set_name(b["host"], b.get("name", ""))}
+            elif path == "/api/sources/name": out = {"source_names": set_source_name(b["key"], b.get("name", ""))}
             elif path == "/api/clients/delete": out = forget_client(b["host"])
             elif path == "/api/alerts/test":
                 if not TELEGRAM.configured: raise ValueError("Telegram is not configured: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
@@ -555,8 +603,9 @@ class H(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p == "/api/status":
             with lock: snap = dict(state)
-            ch = snap.get("chrony") or {}
-            if "clients" in ch: snap["chrony"] = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
+            ch = decorate_chrony(snap.get("chrony") or {})
+            if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
+            snap["chrony"] = ch
             body = json.dumps({**snap, "names": dict(names), "alerts": alert_status()}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":

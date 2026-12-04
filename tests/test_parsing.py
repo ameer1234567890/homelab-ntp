@@ -75,9 +75,11 @@ class Helpers(unittest.TestCase):
         with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("chronyc", 5)), self.assertRaisesRegex(RuntimeError, "timed out"): app.chronyc("sources")
 
 def fake_chronyc(cmds):
-    def run(*a, numeric=False):
-        if isinstance(cmds[a[0]], Exception): raise cmds[a[0]]
-        return rows(*cmds[a[0]])
+    """cmds[name] is the output of `chronyc name`; cmds[name + '_names'] (optional) is the output of `chronyc -N name`."""
+    def run(*a, numeric=False, original=False):
+        item = cmds.get(a[0] + "_names", cmds[a[0]]) if original else cmds[a[0]]
+        if isinstance(item, Exception): raise item
+        return rows(*item)
     return mock.patch.object(app, "chronyc", side_effect=run)
 
 class ReadChrony(unittest.TestCase):

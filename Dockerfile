@@ -1,7 +1,7 @@
 FROM alpine:3.20
 RUN apk add --no-cache python3 chrony gpsd
 WORKDIR /app
-COPY app.py supervisor.py alerts.py ./
+COPY app.py supervisor.py alerts.py sourcenames.py ./
 COPY static ./static
 COPY config/chrony.conf /etc/chrony/chrony.conf
 ENV PORT=8080 GPS_DEVICE=/dev/ttyACM0

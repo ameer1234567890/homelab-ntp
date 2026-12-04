@@ -68,7 +68,7 @@ def evaluate(snap, monitored, gps_expected):
     conds, info, sources = {}, {}, ch.get("sources") or []
     if "sync" in monitored:
         conds["sync"] = _sync_problem(t or {}, sources, error)
-        if t: info["sync"] = f"Reference {t.get('refid')}, offset {fmt_offset(t.get('offset', 0))}."
+        if t: info["sync"] = f"Reference {t.get('ref_display') or t.get('refid')}, offset {fmt_offset(t.get('offset', 0))}."
     if error:   # chrony and gpsd data are stale while chronyc fails, so judging them would raise false alarms or recoveries
         return conds, info, {"sync"} & set(monitored)
     evaluated = {"sync"} & set(monitored)
@@ -80,7 +80,9 @@ def evaluate(snap, monitored, gps_expected):
         evaluated.add("falseticker")
         for s in sources:
             if s.get("state") == "x":
-                conds[f"falseticker:{s['name']}"] = (f"chrony excluded it from time selection: its offset ({fmt_offset(s.get('offset', 0))}) "
+                label = s.get("display") or s["name"]          # friendly name, plus the IP so you can tell pool members apart
+                if s.get("ip") and s["ip"] != label: label += f" ({s['ip']})"
+                conds[f"falseticker:{label}"] = (f"chrony excluded it from time selection: its offset ({fmt_offset(s.get('offset', 0))}) "
                                                      "disagrees with the other sources.")
     return conds, info, evaluated
 

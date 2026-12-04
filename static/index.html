@@ -71,6 +71,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .sky th{position:sticky;top:0;background:var(--card)}
 .sky .tbl td,.sky .tbl th{padding:7px 5px;font-size:13px}
 .unres{color:var(--warn);font-weight:600}
+.srcname[title]{border-bottom:1px dotted var(--mute);cursor:help}
 @media(max-width:600px){.tbl td,.tbl th{padding:7px 5px}.edit{padding:2px 3px}}
 @media(max-width:600px){.sky .tbl td,.sky .tbl th{padding:7px 4px;font-size:13px}.cdot{margin-right:5px}}
 .sky .cap{color:var(--mute);font-size:12px;text-align:center;margin-top:6px}
@@ -169,10 +170,10 @@ function render(d){
   $('health').innerHTML=stale?`<span style="color:var(--mute)">Stale data</span>`:`<span style="color:var(--${good?'ok':warn?'warn':'bad'})">${good?'Synchronised':warn?'Drifting':'Out of sync'}</span>`;
   $('healthSub').textContent=stale?`Last good update ${ago(upd)} · not current`:`Updated every ${t.interval.toFixed(0)}s · RMS ${dstr(t.rms)}`;
   $('leap').textContent=t.leap||'';
-  $('trk').innerHTML=row('Reference',t.refid)+row('Last offset',dstr(t.last_offset))+row('Root delay',dstr(t.root_delay))+row('Root dispersion',dstr(t.root_disp));
+  $('trk').innerHTML=row('Reference',esc(t.ref_display||t.refid))+row('Last offset',dstr(t.last_offset))+row('Root delay',dstr(t.root_delay))+row('Root dispersion',dstr(t.root_disp));
   const [ov,ou]=dur(t.offset);$('offset').innerHTML=`${t.offset>=0?'+':''}${ov}<small>${ou}</small>`;
   $('freq').innerHTML=`${t.freq_ppm.toFixed(3)}<small>ppm</small>`;$('skew').textContent=`skew ${t.skew.toFixed(3)} ppm`;
-  $('stratum').textContent=t.stratum;$('ref').textContent='ref: '+t.refid;
+  $('stratum').textContent=t.stratum;$('ref').textContent='ref: '+(t.ref_display||t.refid);
   const s=c.server||{};$('hits').textContent=num(s.ntp_hits);$('drops').textContent=`${num(s.ntp_drops)} dropped · ${num(s.nke_hits)} NTS-KE`;
 
   // GPS
@@ -190,11 +191,12 @@ function render(d){
     $('sats').innerHTML=[...g.sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||b.snr-a.snr).slice(0,28).map(x=>`<div style="height:${Math.max(4,Math.min(100,x.snr*2))}%;background:${gcol(x.gnss)};opacity:${x.used?1:.35}" title="${x.gnss_name} ${x.prn} · ${x.snr} dB-Hz · ${x.used?'used in fix':'not used'}"><i>${x.prn}</i></div>`).join('');
   }
   // sources
-  $('src').innerHTML=(c.sources||[]).map(x=>{const never=/^0+$/.test(x.reach);let [n,k]=SRC_TAG[x.state]||[x.state,''],tip='';
+  const srcHtml=(c.sources||[]).map(x=>{const never=/^0+$/.test(x.reach);let [n,k]=SRC_TAG[x.state]||[x.state,''],tip='';
     if(x.state==='?'){const none=/^0+$/.test(x.reach);
       if(none){n='no response';k='bad';tip='No replies received (reach 0): check DNS, firewall and outbound UDP 123'}
       else{n='pending';k='';tip='Replies are arriving, but chrony needs at least 3 good samples, or recent ones failed its quality tests'}}
-    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td>${x.name}${x.mode==='#'?' <span class="tag">local</span>':''}</td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx==null?'–':x.lastrx+'s'}</td><td>${never?'–':dstr(x.offset)}</td><td>${never||x.error==null?'–':dstr(x.error)}</td>${statCells(x.stats)}</tr>`}).join('')||'<tr><td colspan=10 class="empty">No sources</td></tr>';
+    return `<tr><td><span class="tag ${k}" title="${tip}">${n}</span></td><td><span class="srcname"${srcTip(x)?` title="${esc(srcTip(x))}"`:''}>${esc(x.display||x.name)}</span>${x.mode==='#'?' <span class="tag">local</span>':''} <button class="edit" data-k="${esc(x.key||x.name)}" data-c="${x.kind==='custom'?esc(x.display):''}" data-n="${esc(x.ip||x.host||x.name)}" title="Rename this source" aria-label="Rename ${esc(x.display||x.name)}">✏️</button></td><td>${x.stratum}</td><td>${x.reach}</td><td>${x.lastrx==null?'–':x.lastrx+'s'}</td><td>${never?'–':dstr(x.offset)}</td><td>${never||x.error==null?'–':dstr(x.error)}</td>${statCells(x.stats)}</tr>`}).join('')||'<tr><td colspan=10 class="empty">No sources</td></tr>';
+  if(editing===null)$('src').innerHTML=srcHtml;
   const a=c.activity||{};
   $('act').innerHTML=a.online==null?'':`${a.online} online · ${a.offline} offline`+(a.burst_online+a.burst_offline>0?` · ${a.burst_online+a.burst_offline} bursting`:'')
     +` · <span class="${a.unresolved?'unres':''}" title="Sources whose hostname DNS has not resolved yet. Chrony keeps retrying; if this stays above 0, check DNS from the container.">${a.unresolved} unresolved</span>`;
@@ -224,6 +226,28 @@ function renderSky(g,dim){
   $('skycap').textContent='Filled = used in fix · outline = seen only · size = signal strength'+(sats.length>pos.length?` · ${sats.length-pos.length} without position`:'');
   $('sat').innerHTML=[...sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||a.prn-b.prn).map(x=>`<tr><td><span class="cdot" style="background:${gcol(x.gnss)}"></span>${esc(x.gnss_name||'Unknown')}</td><td>${x.prn}</td><td>${x.el==null?'–':Math.round(x.el)+'°'}</td><td>${x.az==null?'–':Math.round(x.az)+'°'}</td><td>${x.snr||'–'}</td><td>${x.used?'✓':''}</td></tr>`).join('');
 }
+// Tooltip for a source name: the IP address, and the hostname it was configured with
+function srcTip(x){
+  const l=[];
+  if(x.ip&&x.kind!=='raw')l.push('IP address: '+x.ip);
+  if(x.host&&x.ip&&x.host!==x.ip&&x.host!==x.display)l.push('Configured as: '+x.host);
+  if(x.kind==='custom')l.push('Custom name');
+  if(!x.ip&&x.mode==='#')l.push('Local reference clock');
+  return l.join('\n');
+}
+function startSrcEdit(key,cell,cur,label){
+  editing='src:'+key;
+  cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(label)}" value="${esc(cur)}" aria-label="Source name"><button>Save</button><button>Cancel</button></div>`;
+  const i=cell.querySelector('input'),[sv,cx]=cell.querySelectorAll('button');i.focus();i.select();
+  const done=()=>{editing=null;if(status)render(status)};
+  const save=async()=>{
+    try{const r=await fetch('/api/sources/name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,name:i.value})});
+      if(!r.ok)alert('Could not save name: '+((await r.json().catch(()=>({}))).error||r.status))}catch(e){alert('Could not save name: '+e)}
+    editing=null;for(let n=0;busy&&n<40;n++)await new Promise(r=>setTimeout(r,50));await tick();if(status)render(status)};
+  sv.onclick=save;cx.onclick=done;i.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape')done()};
+}
+$('src').addEventListener('click',e=>{const b=e.target.closest('.edit');if(b)startSrcEdit(b.dataset.k,b.closest('td'),b.dataset.c,b.dataset.n)});
+
 // chrony needs at least 3 samples before its frequency/std-dev estimates mean anything
 function statCells(st){
   if(!st)return'<td>–</td><td>–</td><td>–</td>';
