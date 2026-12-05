@@ -78,6 +78,10 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .cdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}
 .cname{font-weight:600}.cip{color:var(--mute);font-size:12px}
 .edit{border:0;background:none;color:var(--mute);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}.edit:hover{background:var(--chip);color:var(--ink)}
+.pager{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--mute)}
+.pager .pgc{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pager button,.pager select{font:inherit;font-size:12px;color:var(--ink);background:var(--chip);border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
+.pager button:disabled{opacity:.4;cursor:default}.pager button:focus-visible,.pager select:focus-visible{outline:2px solid var(--acc)}
 .edit.del:hover{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
 .ned{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap;white-space:normal}
 .ned .danger{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}
@@ -133,7 +137,11 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 
   <div class="card c12"><div class="lbl"><span>Clients</span><span class="cact"><span id="cnorm"><span id="cn"></span> <button class="edit" id="clrAll" hidden>Delete all…</button></span><span class="ned" id="cconf" hidden></span></span></div><div class="tbl"><table>
     <thead><tr><th>Client</th><th>NTP requests</th><th>Dropped</th><th>Last seen</th></tr></thead>
-    <tbody id="cli"></tbody></table></div><div class="cmsg" id="cmsg" role="status" aria-live="polite"></div></div>
+    <tbody id="cli"></tbody></table></div>
+    <div class="pager" id="cpager" hidden><span id="cpinfo" aria-live="polite"></span>
+      <span class="pgc"><label>Rows per page <select id="cps"><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
+        <button id="cprev" type="button">‹ Prev</button><span id="cpnum"></span><button id="cnext" type="button">Next ›</button></span></div>
+    <div class="cmsg" id="cmsg" role="status" aria-live="polite"></div></div>
 </div>
 </div>
 
@@ -298,9 +306,19 @@ $('alertPill').addEventListener('click',async()=>{
   b.textContent=txt;b.style.color=ok?'var(--ok)':'var(--bad)';
   alertFlashUntil=Date.now()+7000;setTimeout(()=>{b.style.color='';alertFlashUntil=0;b.disabled=false;tick()},7000);
 });
+let cPage=0,cSize=10;
+try{const v=+localStorage.getItem('clientPageSize');if([10,25,50,100].includes(v))cSize=v}catch(e){}
+$('cps').value=String(cSize);
+$('cps').onchange=()=>{cSize=+$('cps').value;cPage=0;try{localStorage.setItem('clientPageSize',cSize)}catch(e){}renderClients()};
+$('cprev').onclick=()=>{cPage--;renderClients()};$('cnext').onclick=()=>{cPage++;renderClients()};
 function renderClients(){
   if(editing!==null||!last)return;           // don't clobber the input while typing
-  const cl=(last.chrony||{}).clients||[];$('cn').textContent=cl.length?cl.length+' shown':'';$('clrAll').hidden=!(cl.length||Object.keys(names).length);
+  const all=(last.chrony||{}).clients||[];
+  const pages=Math.max(1,Math.ceil(all.length/cSize));cPage=Math.min(Math.max(cPage,0),pages-1);   // list can shrink under us (deletes, polls)
+  const cl=all.slice(cPage*cSize,(cPage+1)*cSize);
+  const showPager=all.length>10;$('cpager').hidden=!showPager;
+  if(showPager){$('cpinfo').textContent=`${cPage*cSize+1}–${cPage*cSize+cl.length} of ${all.length}`;$('cpnum').textContent=`Page ${cPage+1} of ${pages}`;$('cprev').disabled=cPage<=0;$('cnext').disabled=cPage>=pages-1}
+  $('cn').textContent=all.length?all.length+' shown':'';$('clrAll').hidden=!(all.length||Object.keys(names).length);
   $('cli').innerHTML=cl.map(x=>{const n=names[x.host];
     return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}" aria-label="${n?'Rename':'Name'} ${esc(x.host)}">✏️</button><button class="edit del" data-h="${esc(x.host)}" title="Delete this client…" aria-label="Delete ${esc(x.host)}">🗑️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null||x.last<0||x.last>=2147483648?'never':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
 }
