@@ -31,7 +31,7 @@ It bundles three things, supervised by one tiny init script:
 - A GPS receiver that gpsd supports, passed through as a device (default `/dev/ttyACM0`)
 - A host that lets the container hold `SYS_TIME` (used by chronyd)
 
-No GPS? The container still runs and syncs from the network sources only. The GPS card will show "offline".
+No GPS? The container still runs and syncs from the network sources only. If a device is simply missing, the GPS card shows "offline". To switch GPS off entirely, set `GPS_ENABLED=0`: gpsd is not started, chrony's GPS refclock is removed from its config, the GPS and Sky view panels disappear from the dashboard, and GPS alerts are off. You can then drop the `devices:` line from your compose file.
 
 ## Quick start
 
@@ -119,6 +119,7 @@ Set these under `environment:` in `docker-compose.yml`.
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` (image) / `5433` (compose) | Dashboard listen port. Keep the `ports:` mapping and this value in sync; the health check follows it |
+| `GPS_ENABLED` | `1` | Set to `0` (or `false`/`no`/`off`) to disable GPS altogether: no gpsd, no GPS refclock in chrony, no GPS panels in the UI, no GPS alerts |
 | `GPS_DEVICE` | `/dev/ttyACM0` | Serial device for gpsd. If missing, the container starts without GPS |
 | `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |
 | `GPSD_LISTEN_ALL` | off | Set to `1` to expose gpsd on `:2947` to other machines (otherwise localhost only) |

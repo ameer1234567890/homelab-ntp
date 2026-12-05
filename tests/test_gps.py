@@ -81,3 +81,18 @@ class Receiver(Base):
         self.feed(TPV); self.assertEqual(app.gps_snapshot()["receiver"]["driver"], "u-blox")
 
 if __name__ == "__main__": unittest.main()
+
+
+class Disabled(unittest.TestCase):
+    """GPS_ENABLED=0 is read at import time; check it in a fresh interpreter so other tests' module state is untouched."""
+    def run_py(self, code, **env):
+        import subprocess
+        e = {**os.environ, "DATA_DIR": tempfile.mkdtemp(), **env}
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        return subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); " % root + code], capture_output=True, text=True, env=e, check=True).stdout.strip()
+    def test_enabled_by_default(self):
+        self.assertEqual(self.run_py("import app; print(app.GPS_ENABLED, app.state['gps_enabled'])"), "True True")
+    def test_disabled(self):
+        out = self.run_py("import app; print(app.GPS_ENABLED, app.GPS_EXPECTED, app.state['gps'], app.state['gps_enabled'], app.alert_status()['monitoring'])",
+                          GPS_ENABLED="0", ALERT_GPS="on")
+        self.assertEqual(out, "False False {'disabled': True} False ['sync', 'falseticker']")

@@ -12,13 +12,14 @@ POLL = float(os.environ.get("POLL_SECONDS", 2))
 # extra browser origins allowed to POST, e.g. "https://ntp.example.lan" (needed behind a reverse proxy that rewrites Host)
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
 DEMO = os.environ.get("DEMO") == "1"   # fake data ONLY when explicitly requested
+GPS_ENABLED = os.environ.get("GPS_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")   # off: no gpsd, no GPS panels, no GPS alerts
 CHRONYC_MISSING = not DEMO and not shutil.which("chronyc")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 ASSETS = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/favicon.ico": ("favicon.ico", "image/x-icon"), "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
           "/icon-512.png": ("icon-512.png", "image/png")}
 
-state = {"chrony": {}, "gps": {}, "updated": 0, "demo": DEMO}
+state = {"chrony": {}, "gps": {} if GPS_ENABLED else {"disabled": True}, "gps_enabled": GPS_ENABLED, "updated": 0, "demo": DEMO}
 lock = threading.Lock()
 
 def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
@@ -399,7 +400,7 @@ HISTORY = History(os.path.join(_data_dir(), "history.jsonl") if HISTORY_PERSIST 
 ALERT_ON = {x.strip() for x in os.environ.get("ALERT_ON", "sync,gps,falseticker").split(",") if x.strip()}
 GPS_DEVICE = os.environ.get("GPS_DEVICE", "/dev/ttyACM0")
 _gps_alert = os.environ.get("ALERT_GPS", "auto").strip().lower()      # auto: only when a GPS device is present (or gpsd is remote)
-GPS_EXPECTED = True if _gps_alert == "on" else False if _gps_alert == "off" else (os.path.exists(GPS_DEVICE) or GPSD[0] not in ("127.0.0.1", "localhost"))
+GPS_EXPECTED = GPS_ENABLED and (True if _gps_alert == "on" else False if _gps_alert == "off" else (os.path.exists(GPS_DEVICE) or GPSD[0] not in ("127.0.0.1", "localhost")))
 TELEGRAM = alerts.Telegram(alerts.secret("TELEGRAM_BOT_TOKEN"), alerts.secret("TELEGRAM_CHAT_ID"),
                            api=os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org"), log=log)
 ALERT_NAME = os.environ.get("ALERT_NAME") or socket.gethostname()
@@ -537,6 +538,11 @@ def demo():
     g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
              epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4,
              receiver=dict(driver="u-blox", subtype="SW 3.01 (107888),HW 00080000", subtype1=None, path="/dev/ttyACM0", bps=9600, gpsd="3.25"))
+    if not GPS_ENABLED:   # same fake data minus the GPS source: the network source takes over as reference
+        ch["sources"] = [s for s in ch["sources"] if s["name"] != "GPS"]
+        ch["sources"][0].update(state="*")
+        ch["tracking"].update(refid="162.159.200.1", stratum=4)
+        g = {"disabled": True}
     return ch, g
 
 def set_error(msg):
@@ -550,7 +556,7 @@ def poll_once():
     if CHRONYC_MISSING:
         return set_error("chronyc not found on PATH. Install chrony, or set DEMO=1 to preview the UI with fake data.")
     try:
-        ch, g = demo() if DEMO else (read_chrony(), gps_snapshot())
+        ch, g = demo() if DEMO else (read_chrony(), gps_snapshot() if GPS_ENABLED else {"disabled": True})
     except Exception as e:
         return set_error(str(e) or e.__class__.__name__)
     with lock:
@@ -650,13 +656,13 @@ if __name__ == "__main__":
     if DEMO: seed_demo_history(HISTORY)
     elif HISTORY.path: print(f"history: loaded {loaded} samples from {HISTORY.path}", flush=True)
     threading.Thread(target=poller, daemon=True).start()
-    if not DEMO: threading.Thread(target=gps_loop, daemon=True).start()
+    if not DEMO and GPS_ENABLED: threading.Thread(target=gps_loop, daemon=True).start()
     if CHRONYC_MISSING:
         print("ERROR: chronyc not found on PATH; the dashboard will show an error instead of data. Set DEMO=1 for fake data.", file=sys.stderr, flush=True)
     if not DEMO and not CHRONYC_MISSING:
         state["chrony_version"] = chrony_version()
         print(f"using {state['chrony_version'] or 'chronyc (unknown version)'}", flush=True)
-    print(f"homelab-ntp on :{PORT} (demo={DEMO})", flush=True)
+    print(f"homelab-ntp on :{PORT} (demo={DEMO}, gps={'on' if GPS_ENABLED else 'disabled'})", flush=True)
     signal.signal(signal.SIGTERM, _terminate)
     try: ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
     finally: HISTORY.close()

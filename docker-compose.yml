@@ -10,6 +10,7 @@ services:
       - 5433:5433
     environment:
       - PORT=5433
+      # - GPS_ENABLED=0           # no GPS at all: no gpsd, no GPS panels or alerts (then drop the devices: line above)
       # - GPS_DEVICE=/dev/ttyACM0
       # - CHRONYD_ARGS=-d -x      # drop -x to let chrony discipline the host clock
       # --- Telegram alerts (lost sync / lost GPS fix / falseticker); see README ---

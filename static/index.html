@@ -117,12 +117,12 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
   <div class="card c3"><div class="lbl">NTP requests served</div><div class="big" id="hits">–</div><div class="sub" id="drops"></div></div>
   <div class="card c3"><div class="lbl">Stratum</div><div class="big" id="stratum">–</div><div class="sub" id="ref"></div></div>
 
-  <div class="card c4"><div class="lbl">GPS <span id="fix"></span></div>
+  <div class="card c4" id="gpsCard"><div class="lbl">GPS <span id="fix"></span></div>
     <div class="kv" id="gps"></div>
     <div class="legend" id="cons"></div>
     <div class="cmsg" id="gnsshint" style="margin-top:8px"></div>
     <div class="sats" id="sats" style="margin-bottom:18px"></div></div>
-  <div class="card c8"><div class="lbl">Sky view <span id="skyn"></span></div>
+  <div class="card c8" id="skyCard"><div class="lbl">Sky view <span id="skyn"></span></div>
     <div class="sky"><div class="skyl"><div class="plot" id="plot"></div><div class="cap" id="skycap"></div></div>
       <div class="tbl"><table><thead><tr><th>Constellation</th><th>PRN</th><th>Elev</th><th>Azim</th><th title="Signal strength, dB-Hz">SNR</th><th>In fix</th></tr></thead>
       <tbody id="sat"></tbody></table></div></div></div>
@@ -177,7 +177,10 @@ function render(d){
   $('stratum').textContent=t.stratum;$('ref').textContent='ref: '+(t.ref_display||t.refid);
   const s=c.server||{};$('hits').textContent=num(s.ntp_hits);$('drops').textContent=`${num(s.ntp_drops)} dropped · ${num(s.nke_hits)} NTS-KE`;
 
-  // GPS
+  // GPS (GPS_ENABLED=0: the panels are hidden and nothing below touches them)
+  const gpsOff=d.gps_enabled===false||!!g.disabled;
+  $('gpsCard').hidden=$('skyCard').hidden=gpsOff;
+  if(!gpsOff){
   const modes=['no data','no fix','2D fix','3D fix'];
   const gstale=!!g.connected&&(g.age>15||!!g.error);
   renderSky(g,gstale);
@@ -191,6 +194,7 @@ function render(d){
     const by={};g.sats.forEach(x=>{const k=x.gnss==null?-1:x.gnss;(by[k]=by[k]||{n:x.gnss_name||'Unknown',u:0,t:0}).t++;by[k].u+=x.used?1:0});
     $('cons').innerHTML=Object.entries(by).sort((a,b)=>b[1].t-a[1].t).map(([k,v])=>`<span><i style="background:${gcol(+k)}"></i>${v.n} <b>${v.u}/${v.t}</b></span>`).join('');
     $('sats').innerHTML=[...g.sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||b.snr-a.snr).slice(0,28).map(x=>`<div style="height:${Math.max(4,Math.min(100,x.snr*2))}%;background:${gcol(x.gnss)};opacity:${x.used?1:.35}" title="${x.gnss_name} ${x.prn} · ${x.snr} dB-Hz · ${x.used?'used in fix':'not used'}"><i>${x.prn}</i></div>`).join('');
+  }
   }
   // sources
   const srcHtml=(c.sources||[]).map(x=>{const never=/^0+$/.test(x.reach);let [n,k]=SRC_TAG[x.state]||[x.state,''],tip='';
