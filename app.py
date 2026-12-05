@@ -438,6 +438,29 @@ def gnss_id(sat):
 
 # ---- gpsd reader (raw JSON over TCP, no gpsd-clients needed) ----
 gps = {}
+
+def gps_handle(m):
+    """Fold one gpsd JSON message into the shared GPS state. gpsd merges every constellation into one SKY satellite list."""
+    if not isinstance(m, dict): return
+    c = m.get("class")
+    if c == "TPV": gps["tpv"] = m; gps["seen"] = time.time()
+    elif c == "SKY" and isinstance(m.get("satellites"), list): gps["sky"] = m
+    elif c == "DEVICES" and isinstance(m.get("devices"), list):
+        gps["devices"] = {d["path"]: d for d in m["devices"] if isinstance(d, dict) and isinstance(d.get("path"), str)}
+    elif c == "DEVICE" and isinstance(m.get("path"), str):        # sent when a device is identified or goes away
+        devs = gps.setdefault("devices", {})
+        if m.get("activated") == 0: devs.pop(m["path"], None)
+        else: devs[m["path"]] = {**devs.get(m["path"], {}), **m}
+    elif c == "VERSION": gps["version"] = m.get("release")
+
+def gps_receiver():
+    """What gpsd says it is talking to (driver and chip/firmware strings), or None. Tells you which constellations are even possible."""
+    devs, clip = gps.get("devices") or {}, lambda v: str(v)[:120] if v not in (None, "") else None
+    d = devs.get(GPS_DEVICE) or next(iter(devs.values()), None) or {}
+    if not d and not gps.get("version"): return None
+    return dict(driver=clip(d.get("driver")), subtype=clip(d.get("subtype")), subtype1=clip(d.get("subtype1")), path=clip(d.get("path")),
+                bps=d["bps"] if isinstance(d.get("bps"), int) and not isinstance(d.get("bps"), bool) else None, gpsd=clip(gps.get("version")))
+
 def gps_loop():
     while True:
         try:
@@ -452,12 +475,8 @@ def gps_loop():
                     buf += d
                     while b"\n" in buf:
                         line, buf = buf.split(b"\n", 1)
-                        try: m = json.loads(line)
+                        try: gps_handle(json.loads(line))
                         except ValueError: continue
-                        c = m.get("class")
-                        if c == "TPV": gps["tpv"] = m; gps["seen"] = time.time()
-                        elif c == "SKY" and "satellites" in m: gps["sky"] = m
-                        elif c == "DEVICES": gps["devices"] = m.get("devices", [])
             msg = "gpsd closed the connection"   # reached only when recv() returned b""
             if gps.get("error") != msg: log("gpsd: " + msg)
             gps["error"] = msg
@@ -472,14 +491,14 @@ def _angle(v, lo, hi):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi else None
 
 def gps_snapshot():
-    if "tpv" not in gps: return {"connected": False, "error": gps.get("error", "waiting for data from gpsd")}
+    if "tpv" not in gps: return {"connected": False, "error": gps.get("error", "waiting for data from gpsd"), "receiver": gps_receiver()}
     t, sky = gps["tpv"], gps.get("sky", {})
     sats = [dict(prn=s.get("PRN"), el=_angle(s.get("el"), -90, 90), az=_angle(s.get("az"), 0, 360), snr=s.get("ss", 0), used=bool(s.get("used")),
                  gnss=gnss_id(s), gnss_name=GNSS.get(gnss_id(s), "Unknown")) for s in sky.get("satellites", [])]
     return clean(dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
         speed=t.get("speed"), time=t.get("time"), epx=t.get("epx"), epy=t.get("epy"), ept=t.get("ept"),
         hdop=sky.get("hdop"), pdop=sky.get("pdop"), used=sum(s["used"] for s in sats), seen=len(sats),
-        sats=sats, age=time.time() - gps.get("seen", 0), error=gps.get("error")))
+        sats=sats, age=time.time() - gps.get("seen", 0), error=gps.get("error"), receiver=gps_receiver()))
 
 # ---- demo data ----
 def demo_offset(t): return 2.2e-6 * math.sin(t / 40) + 1.5e-6 * math.sin(t / 7200) + random.gauss(0, 4e-7)
@@ -516,7 +535,8 @@ def demo():
         server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0),
         clients=[dict(host=h, ntp=n + int((t - _DEMO_T0) // k), drops=0, last=l) for h, n, l, k in [("192.168.1.20", 8421, 31, 20), ("192.168.1.31", 3302, 58, 45), ("10.0.0.7", 118, 412, 120)]])
     g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-             epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4)
+             epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4,
+             receiver=dict(driver="u-blox", subtype="SW 3.01 (107888),HW 00080000", subtype1=None, path="/dev/ttyACM0", bps=9600, gpsd="3.25"))
     return ch, g
 
 def set_error(msg):

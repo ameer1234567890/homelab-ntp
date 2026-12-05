@@ -16,7 +16,7 @@ It bundles three things, supervised by one tiny init script:
 
 - **Sync health at a glance**: Synchronised / Drifting / Out of sync, plus offset, frequency error, stratum, RMS and root delay/dispersion
 - **Offset history chart** with 1h / 6h / 24h ranges, a min–max band so short spikes stay visible, gaps where data is missing, and a hover tooltip (time, offset, min/max, frequency). History is saved and survives restarts. No external libraries or CDN, so it works fully offline
-- **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
+- **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, the detected receiver (driver and chip, e.g. `u-blox · HW 00070000`), and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
 - **Sky view**: a polar plot of every satellite by azimuth and elevation (north up, zenith at the centre, horizon at the rim), colored by constellation, with a table of constellation, PRN, elevation, azimuth, signal strength and whether each satellite is used in the fix
 - **Time sources table** with friendly source names (Cloudflare, Google, NTP Pool… with the IP address in a tooltip, and your own names), chrony's selection state (selected, combined, excluded, falseticker...), plus per-source frequency, standard deviation and sample count, and a summary of how many sources are online, offline or still unresolved
 - **Clients table** with request/drop counts, **editable client names** shown instead of IP addresses, and the ability to **delete one client or all of them** together with their saved data
@@ -70,7 +70,7 @@ What "delete" can and cannot do: chronyd keeps its client log in memory and can 
 
 **Naming clients.** Click the ✏️ next to any client, type a name, and press Enter (Esc cancels). Saving an empty name removes it. Names are keyed by IP address and stored in `client-names.json` inside the `./chrony-state` volume, so they survive restarts and rebuilds. Clients are shown by IP (not reverse-DNS) so a name always stays attached to the same device.
 
-**Reading the GPS card.** The legend shows `used/seen` satellites per constellation. In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
+**Reading the GPS card.** The *Receiver* row shows what gpsd detected (hover for the full chip and firmware strings). The legend shows `used/seen` satellites per constellation; if only GPS-family satellites are reported, a note says so (see Troubleshooting). In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
 
 ## Telegram alerts
 
@@ -187,6 +187,33 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 **History disappears when the container is recreated.** `history.jsonl` lives in the `./chrony-state` volume; make sure that volume is mapped to `/var/lib/chrony` in your compose file.
 
 **A yellow warning banner appears.** chronyc returned output the dashboard couldn't fully understand, for example a row with the wrong number of columns. Essential data (tracking, sources) failing stops the update and shows a red error; problems with optional data (server stats, clients) or with single rows are skipped and listed in the yellow banner, and everything else keeps working. The message names the command and column. When reporting a problem, include it along with the chrony version printed at the top of `docker logs homelab-ntp`.
+
+**I only see GPS satellites (no GLONASS, BeiDou or Galileo).** Those systems have satellites in orbit too, and the dashboard shows every system gpsd reports, each in its own color. If none appear, gpsd is only being told about GPS, so the cause is the receiver, not the dashboard. To check:
+
+1. Look at the **Receiver** row in the GPS card. It shows the chip generation gpsd detected, for example `u-blox · HW 00070000`.
+2. See exactly what gpsd receives (this prints the receiver and a satellite count per system):
+
+```bash
+docker exec -i homelab-ntp python3 - <<'EOF'
+import collections, json, socket
+s = socket.create_connection(("127.0.0.1", 2947), timeout=30); s.sendall(b'?WATCH={"enable":true,"json":true};\n')
+names = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 5: "QZSS", 6: "GLONASS", 7: "NavIC"}
+for line in s.makefile():
+    m = json.loads(line)
+    if m.get("class") == "DEVICES": print("Receiver:", [(d.get("driver"), d.get("subtype")) for d in m["devices"]])
+    if m.get("class") == "SKY" and m.get("satellites"):
+        print("Satellites by system:", dict(collections.Counter(names.get(x.get("gnssid"), x.get("gnssid")) for x in m["satellites"]))); break
+EOF
+```
+
+If that also shows only GPS (and SBAS or QZSS), the receiver is not sending other systems. The usual reasons:
+
+- **It is set to GPS only.** Many cheap USB GPS dongles ship that way, even when the chip could do more.
+- **The chip cannot track them.** As a rule, u-blox 7 generation chips (hardware code starting `0007`) track GPS and GLONASS but not BeiDou or Galileo, while the M8 generation (`0008`) can track several systems, usually only two or three at once, so enabling one may mean disabling another. Check your module's datasheet; receivers from other makers need their own vendor tool.
+
+For a u-blox receiver you can change this with `ubxtool` from gpsd's client tools (the `gpsd-clients` package; it must be able to reach gpsd on port 2947, which only listens inside the container unless you set `GPSD_LISTEN_ALL=1`). Per gpsd's `ubxtool` manual: `ubxtool -p CFG-GNSS` lists which systems are enabled, `ubxtool -e GLONASS` (or `BEIDOU`, `GALILEO`) enables one, and `ubxtool -p SAVE` makes the change permanent; some firmware needs the protocol version passed with `-P`. I have not run these against a receiver here, and they reconfigure the module itself, so read the manual for your chip first. New systems take a few minutes to appear after a change.
+
+Note that for keeping time, GPS alone is enough. Extra systems mainly help when part of the sky is blocked.
 
 **GPS shows "offline" or "waiting for gpsd".** Check that the device is passed through and the right path is used (`docker exec homelab-ntp ls -l /dev/ttyACM0`), and look for gpsd errors in the logs.
 

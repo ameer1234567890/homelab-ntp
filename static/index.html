@@ -120,6 +120,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
   <div class="card c4"><div class="lbl">GPS <span id="fix"></span></div>
     <div class="kv" id="gps"></div>
     <div class="legend" id="cons"></div>
+    <div class="cmsg" id="gnsshint" style="margin-top:8px"></div>
     <div class="sats" id="sats" style="margin-bottom:18px"></div></div>
   <div class="card c8"><div class="lbl">Sky view <span id="skyn"></span></div>
     <div class="sky"><div class="skyl"><div class="plot" id="plot"></div><div class="cap" id="skycap"></div></div>
@@ -180,12 +181,13 @@ function render(d){
   const modes=['no data','no fix','2D fix','3D fix'];
   const gstale=!!g.connected&&(g.age>15||!!g.error);
   renderSky(g,gstale);
-  if(!g.connected){$('fix').textContent='offline';$('gps').innerHTML=`<div class="empty">${g.error||'no gpsd data'}</div>`;$('sats').innerHTML=''}
+  if(!g.connected){$('fix').textContent='offline';$('gps').innerHTML=`<div class="empty">${esc(g.error||'no gpsd data')}</div>`+receiverRow(g.receiver);$('sats').innerHTML='';$('gnsshint').textContent=''}
   else{
     $('fix').innerHTML=gstale?`<span class="tag bad">stale</span>`:`<span class="tag ${g.mode>=2?'sel':'bad'}">${modes[g.mode]||'?'}</span>`;
     const p=(v,d=1,u='')=>v==null?'–':v.toFixed(d)+u;
     $('gps').innerHTML=(gstale?row('gpsd',`<span style="color:var(--warn)">${esc(g.error||'no updates for '+span(g.age))}</span>`):'')+row('Satellites',`${g.used} used / ${g.seen} seen`)+row('Position',g.lat==null?'–':`${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}`)+
-      row('Altitude',p(g.alt,1,' m'))+row('HDOP / PDOP',`${p(g.hdop,2)} / ${p(g.pdop,2)}`)+row('Est. time error',g.ept==null?'–':dstr(g.ept))+row('GPS time',g.time?g.time.replace('T',' ').replace(/\..*|Z/,'')+' UTC':'–');
+      row('Altitude',p(g.alt,1,' m'))+row('HDOP / PDOP',`${p(g.hdop,2)} / ${p(g.pdop,2)}`)+row('Est. time error',g.ept==null?'–':dstr(g.ept))+row('GPS time',g.time?g.time.replace('T',' ').replace(/\..*|Z/,'')+' UTC':'–')+receiverRow(g.receiver);
+    $('gnsshint').textContent=gstale?'':gnssHint(g);
     const by={};g.sats.forEach(x=>{const k=x.gnss==null?-1:x.gnss;(by[k]=by[k]||{n:x.gnss_name||'Unknown',u:0,t:0}).t++;by[k].u+=x.used?1:0});
     $('cons').innerHTML=Object.entries(by).sort((a,b)=>b[1].t-a[1].t).map(([k,v])=>`<span><i style="background:${gcol(+k)}"></i>${v.n} <b>${v.u}/${v.t}</b></span>`).join('');
     $('sats').innerHTML=[...g.sats].sort((a,b)=>(a.gnss??99)-(b.gnss??99)||b.snr-a.snr).slice(0,28).map(x=>`<div style="height:${Math.max(4,Math.min(100,x.snr*2))}%;background:${gcol(x.gnss)};opacity:${x.used?1:.35}" title="${x.gnss_name} ${x.prn} · ${x.snr} dB-Hz · ${x.used?'used in fix':'not used'}"><i>${x.prn}</i></div>`).join('');
@@ -203,6 +205,21 @@ function render(d){
   last=d;names=d.names||{};renderClients();
 }
 
+// What gpsd says it is talking to; hover for the full chip/firmware strings
+function receiverRow(r){
+  if(!r||!(r.driver||r.subtype||r.gpsd))return'';
+  const full=[r.driver&&'Driver: '+r.driver,r.subtype&&'Chip/firmware: '+r.subtype,r.subtype1&&r.subtype1,r.path&&'Device: '+r.path+(r.bps?' @ '+r.bps+' bps':''),r.gpsd&&'gpsd '+r.gpsd].filter(Boolean).join('\n');
+  const hw=(r.subtype||'').match(/HW\s*([0-9A-Za-z]+)/);          // the hardware code is what identifies the chip generation
+  let t=[r.driver,hw?'HW '+hw[1]:r.subtype].filter(Boolean).join(' · ');if(t.length>34)t=t.slice(0,33)+'…';
+  return row('Receiver',`<span title="${esc(full)}" style="border-bottom:1px dotted var(--mute);cursor:help">${esc(t||'gpsd '+r.gpsd)}</span>`);
+}
+// If only GPS-family satellites show up, say so: the receiver may be GPS-only, or have GLONASS/BeiDou/Galileo switched off
+function gnssHint(g){
+  const seen=g.sats||[];if(seen.length<4)return'';
+  const fam=[0,1,5];if(!seen.every(x=>fam.includes(x.gnss)))return'';
+  const names=[...new Set(seen.map(x=>x.gnss_name))].join(' and ');
+  return `Only ${names} satellites are being reported. GLONASS, BeiDou and Galileo are in orbit too, but your receiver may be set to GPS only or may not support them. See “I only see GPS satellites” in the README.`;
+}
 function renderSky(g,dim){
   const sats=(g&&g.connected&&g.sats)||[],pos=sats.filter(x=>x.el!=null&&x.az!=null);
   $('skyn').textContent=sats.length?`${pos.length} plotted · ${sats.filter(x=>x.used).length} used in fix`:'';
