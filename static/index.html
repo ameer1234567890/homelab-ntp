@@ -78,6 +78,12 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .cdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}
 .cname{font-weight:600}.cip{color:var(--mute);font-size:12px}
 .edit{border:0;background:none;color:var(--mute);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}.edit:hover{background:var(--chip);color:var(--ink)}
+dialog#pwDlg{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:var(--shadow);padding:18px 20px;max-width:340px;width:calc(100% - 32px)}
+dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
+#pwDlg h2{font-size:15px;margin:0 0 4px}#pwDlg p{margin:0 0 10px;font-size:13px;color:var(--mute)}#pwDlg p.bad{color:var(--bad)}
+#pwDlg input{width:100%;box-sizing:border-box;font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+#pwDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+#pwDlg button{font:inherit;font-size:13px;border:0;border-radius:8px;padding:6px 14px;cursor:pointer;background:var(--chip);color:var(--ink)}#pwDlg button.go{background:var(--acc);color:#fff}
 .pager{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--mute)}
 .pager .pgc{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pager button,.pager select{font:inherit;font-size:12px;color:var(--ink);background:var(--chip);border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
@@ -144,6 +150,10 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
     <div class="cmsg" id="cmsg" role="status" aria-live="polite"></div></div>
 </div>
 </div>
+
+<dialog id="pwDlg" aria-labelledby="pwT"><form id="pwForm"><h2 id="pwT">Password required</h2><p id="pwMsg">Enter the password to make changes.</p>
+  <input type="password" id="pwIn" autocomplete="current-password" aria-label="Password" required>
+  <div class="row"><button type="button" id="pwNo">Cancel</button><button type="submit" class="go">Unlock</button></div></form></dialog>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -264,14 +274,35 @@ function srcTip(x){
   if(!x.ip&&x.mode==='#')l.push('Local reference clock');
   return l.join('\n');
 }
+// ---- changes may need a password (EDIT_PASSWORD): ask once per tab, remember it for the session ----
+let editPw='';try{editPw=sessionStorage.getItem('editPw')||''}catch(e){}
+function askPassword(bad){return new Promise(res=>{
+  const dlg=$('pwDlg'),inp=$('pwIn'),msg=$('pwMsg');
+  msg.textContent=bad||'Enter the password to make changes.';msg.className=bad?'bad':'';inp.value='';
+  let out=null;const fin=v=>{out=v;if(dlg.open)dlg.close()};
+  $('pwForm').onsubmit=e=>{e.preventDefault();fin(inp.value)};$('pwNo').onclick=()=>fin(null);
+  dlg.oncancel=()=>{out=null};dlg.onclose=()=>res(out);
+  dlg.showModal();inp.focus()})}
+// POST JSON; returns {r,d} (response and parsed body), or null if the person cancelled the password prompt. Network errors throw.
+async function post(url,body){
+  let bad='';
+  for(;;){
+    if(!editPw&&(status&&status.edit_locked||bad)){const pw=await askPassword(bad);if(pw===null)return null;editPw=pw}
+    const h={'Content-Type':'application/json'};if(editPw)h['X-Edit-Password']=encodeURIComponent(editPw);
+    const r=await fetch(url,{method:'POST',headers:h,body:JSON.stringify(body)});
+    const d=await r.json().catch(()=>({}));
+    if(r.status===401){editPw='';try{sessionStorage.removeItem('editPw')}catch(e){}
+      bad=d.error==='wrong password'?'Wrong password, try again.':'Password required.';continue}
+    if(r.ok&&editPw){try{sessionStorage.setItem('editPw',editPw)}catch(e){}}
+    return {r,d}}}
 function startSrcEdit(key,cell,cur,label){
   editing='src:'+key;
   cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(label)}" value="${esc(cur)}" aria-label="Source name"><button>Save</button><button>Cancel</button></div>`;
   const i=cell.querySelector('input'),[sv,cx]=cell.querySelectorAll('button');i.focus();i.select();
   const done=()=>{editing=null;if(status)render(status)};
   const save=async()=>{
-    try{const r=await fetch('/api/sources/name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,name:i.value})});
-      if(!r.ok)alert('Could not save name: '+((await r.json().catch(()=>({}))).error||r.status))}catch(e){alert('Could not save name: '+e)}
+    try{const x=await post('/api/sources/name',{key,name:i.value});
+      if(x&&!x.r.ok)alert('Could not save name: '+(x.d.error||x.r.status))}catch(e){alert('Could not save name: '+e)}
     editing=null;for(let n=0;busy&&n<40;n++)await new Promise(r=>setTimeout(r,50));await tick();if(status)render(status)};
   sv.onclick=save;cx.onclick=done;i.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape')done()};
 }
@@ -301,8 +332,9 @@ function renderAlerts(al){
 $('alertPill').addEventListener('click',async()=>{
   if(!alertCfg)return;const b=$('alertPill');b.disabled=true;b.className='pill';b.textContent='Sending test…';alertFlashUntil=Date.now()+60000;
   let txt,ok=false;
-  try{const r=await fetch('/api/alerts/test',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json().catch(()=>({}));
-    ok=r.ok&&d.ok;txt=ok?'✓ Test message sent':'✗ '+String(d.error||('HTTP '+r.status)).slice(0,90)}catch(e){txt='✗ '+e}
+  try{const x=await post('/api/alerts/test',{});
+    if(!x){b.disabled=false;alertFlashUntil=0;tick();return}   // password prompt cancelled: nothing was sent
+    const {r,d}=x;ok=r.ok&&d.ok;txt=ok?'✓ Test message sent':'✗ '+String(d.error||('HTTP '+r.status)).slice(0,90)}catch(e){txt='✗ '+e}
   b.textContent=txt;b.style.color=ok?'var(--ok)':'var(--bad)';
   alertFlashUntil=Date.now()+7000;setTimeout(()=>{b.style.color='';alertFlashUntil=0;b.disabled=false;tick()},7000);
 });
@@ -326,16 +358,16 @@ function startEdit(h,cell){
   editing=h;cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(h)}" value="${esc(names[h]||'')}"><button>Save</button><button data-x>Cancel</button></div>`;
   const i=cell.querySelector('input'),[sv,cx]=cell.querySelectorAll('button');i.focus();i.select();
   const done=()=>{editing=null;renderClients()};
-  const save=async()=>{try{const r=await fetch('/api/clients/name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({host:h,name:i.value})});
-    if(r.ok)names=(await r.json()).names;else alert('Could not save name: '+((await r.json().catch(()=>({}))).error||r.status))}catch(e){alert('Could not save name: '+e)}done()};
+  const save=async()=>{try{const x=await post('/api/clients/name',{host:h,name:i.value});
+    if(x){if(x.r.ok)names=x.d.names;else alert('Could not save name: '+(x.d.error||x.r.status))}}catch(e){alert('Could not save name: '+e)}done()};
   sv.onclick=save;cx.onclick=done;i.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape')done()};
 }
 let msgTimer=null;
 function flash(text,bad){const m=$('cmsg');m.textContent=text;m.className='cmsg'+(bad?' bad':'');clearTimeout(msgTimer);msgTimer=setTimeout(()=>{m.textContent=''},12000)}
 async function clientAction(url,body){
   try{
-    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const d=await r.json().catch(()=>({}));
+    const x=await post(url,body);if(!x)return null;   // cancelled password prompt: do nothing
+    const {r,d}=x;
     if(!r.ok){flash('Could not delete: '+(d.error||('HTTP '+r.status)),true);return null}
     names=d.names||names;return d;
   }catch(e){flash('Could not delete: '+e,true);return null}

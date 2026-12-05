@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """homelab-ntp - stdlib-only backend for chrony + gpsd. Set DEMO=1 for fake data."""
-import json, math, os, random, re, shutil, signal, socket, subprocess, sys, threading, time
+import hmac, json, math, os, random, re, shutil, signal, socket, subprocess, sys, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 import alerts, sourcenames
 
 PORT = int(os.environ.get("PORT", 8080))
@@ -23,6 +23,26 @@ state = {"chrony": {}, "gps": {} if GPS_ENABLED else {"disabled": True}, "gps_en
 lock = threading.Lock()
 
 def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
+
+# ---- optional password for every change made from the dashboard ----
+# EDIT_PASSWORD (or EDIT_PASSWORD_FILE for a Docker secret) protects renaming/deleting clients, renaming time sources and the Telegram
+# test message. Unset = open, as before. The UI sends it in the X-Edit-Password header, percent-encoded so any characters survive.
+EDIT_PASSWORD = alerts.secret("EDIT_PASSWORD")
+AUTH_MAX_FAILS, AUTH_WINDOW = 5, 60            # this many wrong guesses within this many seconds locks changes for the rest of the window
+_auth_fails, _auth_lock = deque(), threading.Lock()
+
+def password_problem(header):
+    """None if the request may proceed, else (status, message). Constant-time compare; global lockout against guessing."""
+    if not EDIT_PASSWORD: return None
+    given = unquote(header or "")
+    with _auth_lock:
+        now = time.time()
+        while _auth_fails and now - _auth_fails[0] > AUTH_WINDOW: _auth_fails.popleft()
+        if len(_auth_fails) >= AUTH_MAX_FAILS:
+            return 429, f"too many wrong passwords; try again in {int(AUTH_WINDOW - (now - _auth_fails[0])) + 1}s"
+        if given and hmac.compare_digest(given.encode(), EDIT_PASSWORD.encode()): return None
+        if given: _auth_fails.append(now)      # an absent password is not a guess (the UI asks before sending)
+        return 401, "wrong password" if given else "password required"
 
 # ---- chrony output parsing -------------------------------------------------
 # `chronyc -c` prints header-less CSV, so columns are positional. Each parser below checks the
@@ -599,6 +619,8 @@ class H(BaseHTTPRequestHandler):
         if path not in self.POST_ROUTES: return self.send(404, b"not found", "text/plain")
         bad = self.csrf_problem()
         if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
+        bad = password_problem(self.headers.get("X-Edit-Password"))
+        if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
         try:
             n = int(self.headers.get("Content-Length", 0))
             if n > 4096: raise ValueError("too large")
@@ -632,7 +654,7 @@ class H(BaseHTTPRequestHandler):
             ch = decorate_chrony(snap.get("chrony") or {})
             if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status()}).encode()
+            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD)}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
