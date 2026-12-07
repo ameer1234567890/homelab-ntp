@@ -132,7 +132,8 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
     <div class="kv" id="trk"></div></div>
   <div class="card c8"><div class="lbl">System clock offset
       <span class="seg" id="rangeSel" role="group" aria-label="Time range"><button data-r="1h">1h</button><button data-r="6h">6h</button><button data-r="24h">24h</button></span></div>
-    <div class="chartwrap"><canvas id="chart" role="img" aria-label="System clock offset over time"></canvas><div class="tip" id="tip" hidden></div></div></div>
+    <div class="chartwrap"><canvas id="chart" role="img" aria-label="System clock offset over time"></canvas><div class="tip" id="tip" hidden></div></div>
+    <div class="cmsg" id="histNote" hidden></div></div>
 
   <div class="card c3"><div class="lbl">Offset</div><div class="big" id="offset">–</div><div class="sub">vs. reference</div></div>
   <div class="card c3"><div class="lbl">Frequency error</div><div class="big" id="freq">–</div><div class="sub" id="skew"></div></div>
@@ -197,6 +198,10 @@ function render(d){
   $('demo').hidden=!d.demo;
   renderAlerts(d.alerts);
   status=d;applyStatus();syncEvents(d);
+  {const h=d.history||{},n=$('histNote');   // where history is kept, only mentioned when it will not survive
+   if(h.persist===false&&!d.demo){n.hidden=false;n.className='cmsg';n.textContent='History is kept in memory only (HISTORY_PERSIST=0): it is lost when the app restarts.'}
+   else if(h.persist&&h.durable===false){n.hidden=false;n.className='cmsg bad';n.textContent='⚠ History is saved inside the container and will be lost if the container is recreated. Mount a volume at '+(h.dir||'/var/lib/chrony')+' (see README).'}
+   else n.hidden=true}
   const w=(c.warnings||[]);$('warn').hidden=!w.length;$('warn').textContent=w.length?'⚠ '+w.slice(0,3).join(' · ')+(w.length>3?` (+${w.length-3} more)`:''):'';
   if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
   const upd=Math.round(Date.now()/1000-d.updated);

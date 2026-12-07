@@ -339,10 +339,13 @@ RETENTION = max(HIST_RANGES.values())
 
 class History:
     """One sample per `interval` s: (t, mean_us, min_us, max_us, mean_ppm); the min/max keep short spikes visible
-    after averaging. Persisted as JSON lines: appended in batches (flush()), rewritten when it grows 2x past retention."""
+    after averaging. Persisted as JSON lines: appended in batches (flush()). Samples older than `retention` are dropped from
+    memory and, within COMPACT_EVERY seconds, from the file too (the file is rewritten without them; also at startup)."""
+    COMPACT_EVERY = 900          # seconds: how often a file holding expired samples is rewritten without them
     def __init__(self, path, interval, retention=RETENTION):
         self.path, self.interval, self.retention = path, interval, retention
         self.samples, self.pending, self.file_lines, self.acc = deque(), [], 0, None
+        self.last_compact = 0.0   # on the data's own timeline (not the wall clock), so it is deterministic in tests
         self.lock = threading.Lock()
 
     def load(self, now=None):
@@ -359,7 +362,11 @@ class History:
                         if r[0] >= now - self.retention: keep.append(tuple(r))
             except OSError: pass
         if bad: log(f"history: ignored {bad} unreadable line(s) in {self.path}")
-        keep.sort(); self.samples.extend(keep)
+        keep.sort(); self.samples.extend(keep); self.last_compact = now
+        if self.path and self.file_lines > len(keep):       # expired or unreadable lines: clear them from the file right away
+            with self.lock:
+                try: self._rewrite()
+                except OSError as e: log(f"history: cannot clean {self.path}: {e}")
         return len(keep)
 
     def add(self, t, off_us, ppm):
@@ -377,16 +384,28 @@ class History:
 
     def _lines(self, rows): return "".join(json.dumps(list(r), separators=(",", ":")) + "\n" for r in rows)
 
-    def flush(self):
-        with self.lock: self._flush()
+    def flush(self, now=None):
+        """Write pending samples. `now` (the real time, from the poller) also expires old samples when no new ones arrive."""
+        with self.lock: self._flush(now)
 
-    def _flush(self):
+    def _trim(self, ref):                                   # caller holds the lock
+        while self.samples and self.samples[0][0] < ref - self.retention: self.samples.popleft()
+
+    def _rewrite(self):                                     # caller holds the lock: the file becomes exactly the samples in memory
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as fh: fh.write(self._lines(self.samples)); fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, self.path); self.file_lines = len(self.samples)
+
+    def _flush(self, now=None):
+        ref = now if now is not None else (self.samples[-1][0] if self.samples else None)
+        if ref is not None: self._trim(ref)
         if not self.path: self.pending.clear(); return
         try:
-            if self.file_lines + len(self.pending) > 2 * max(1, int(self.retention / self.interval)):
-                tmp = self.path + ".tmp"
-                with open(tmp, "w") as fh: fh.write(self._lines(self.samples))
-                os.replace(tmp, self.path); self.file_lines = len(self.samples)
+            total = self.file_lines + len(self.pending)
+            expired = total - len(self.samples)             # lines on disk whose samples have left the retention window
+            if total > 1.25 * max(1, int(self.retention / self.interval)) or (ref is not None and expired > 0 and ref - self.last_compact >= self.COMPACT_EVERY):
+                self._rewrite(); self.last_compact = ref if ref is not None else self.last_compact
+                self.pending.clear()
             elif self.pending:
                 with open(self.path, "a") as fh: fh.write(self._lines(self.pending))
                 self.file_lines += len(self.pending)
@@ -414,7 +433,32 @@ class History:
         if cur: emit(cur)
         return dict(span=span, now=round(now, 1), interval=self.interval, bucket=bucket, points=out)
 
+def _mount_point(path, mountinfo="/proc/self/mountinfo"):
+    """The mount point of the filesystem holding `path` (longest matching entry in mountinfo), or None if it cannot be told."""
+    try:
+        path, best = os.path.realpath(path), None
+        with open(mountinfo) as fh:
+            for line in fh:
+                f = line.split()
+                if len(f) < 5: continue
+                mp = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[4])    # mountinfo escapes spaces etc. as \040
+                if (path == mp or path.startswith(mp.rstrip("/") + "/")) and (best is None or len(mp) >= len(best)): best = mp
+        return best
+    except OSError: return None
+
+def storage_status(path, persist, in_container=None, mountinfo="/proc/self/mountinfo"):
+    """Where history lives and whether it outlives the container. durable=False means it sits in the container's own writable
+    layer (no volume mounted there), so it survives a restart but not a recreate; None means it cannot be told (not in a container)."""
+    d = dict(persist=bool(persist), dir=path, durable=None)
+    if not persist: return d
+    if in_container is None: in_container = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+    if in_container:
+        mp = _mount_point(path, mountinfo)
+        d["durable"] = None if mp is None else mp != "/"
+    return d
+
 HISTORY = History(os.path.join(_data_dir(), "history.jsonl") if HISTORY_PERSIST and not DEMO else None, HISTORY_INTERVAL)
+HISTORY_STORAGE = storage_status(_data_dir(), bool(HISTORY.path))
 
 # ---- event log: problems and recoveries, shown in the web UI (see events.py) ----
 EVENTS = events.EventLog(None if DEMO or os.environ.get("EVENTS_PERSIST", "1") == "0" else os.path.join(_data_dir(), "events.jsonl"),
@@ -618,7 +662,7 @@ def poller():
     last_flush = time.time()
     while True:
         poll_once(); alert_tick()
-        if time.time() - last_flush >= 60: HISTORY.flush(); last_flush = time.time()
+        if time.time() - last_flush >= 30: HISTORY.flush(time.time()); last_flush = time.time()
         time.sleep(POLL)
 
 class H(BaseHTTPRequestHandler):
@@ -683,7 +727,7 @@ class H(BaseHTTPRequestHandler):
             ch = decorate_chrony(snap.get("chrony") or {})
             if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active())}).encode()
+            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
@@ -711,7 +755,11 @@ def _terminate(*_): raise SystemExit(0)   # lets `finally` below save history on
 if __name__ == "__main__":
     loaded = HISTORY.load()
     if DEMO: seed_demo_history(HISTORY); seed_demo_events(EVENTS)
-    elif HISTORY.path: print(f"history: loaded {loaded} samples from {HISTORY.path}", flush=True)
+    elif HISTORY.path:
+        print(f"history: loaded {loaded} samples from {HISTORY.path} (kept for {RETENTION // 3600}h)", flush=True)
+        if HISTORY_STORAGE["durable"] is False:
+            print(f"WARNING: history is stored inside the container ({HISTORY_STORAGE['dir']} is not a mounted volume), so it will be lost when the container is recreated. Mount a volume at {HISTORY_STORAGE['dir']}.", file=sys.stderr, flush=True)
+    else: print("history: not persisted (HISTORY_PERSIST=0 or demo mode); it resets when the app restarts", flush=True)
     threading.Thread(target=poller, daemon=True).start()
     if not DEMO and GPS_ENABLED: threading.Thread(target=gps_loop, daemon=True).start()
     if CHRONYC_MISSING:

@@ -20,5 +20,5 @@ services:
       # - ALERT_URL=http://ntp.lan:5433   # optional link added to each alert
       # - GPSD_LISTEN_ALL=1       # expose gpsd on :2947 to other machines
     volumes:
-      - ./chrony-state:/var/lib/chrony
+      - ./chrony-state:/var/lib/chrony   # keeps the 24 h offset history, client/source names and events across restarts and recreations
       # - ./config/chrony.conf:/etc/chrony/chrony.conf:ro   # override baked-in config

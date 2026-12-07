@@ -82,3 +82,73 @@ class Demo(unittest.TestCase):
         self.assertEqual(len(h.samples), 8640); self.assertGreater(len(h.query(86400, now=T0)["points"]), 300)
 
 if __name__ == "__main__": unittest.main()
+
+
+class Retention24h(unittest.TestCase):
+    """History is kept for 24 h, older data is cleared from memory AND from disk, and a restart/recreation loses nothing else."""
+    DAY = 24 * 3600
+    def setUp(self): self.path = os.path.join(tempfile.mkdtemp(), "history.jsonl")
+    def lines(self):
+        with open(self.path) as fh: return [json.loads(x) for x in fh]
+    def test_retention_is_24_hours(self): self.assertEqual(app.RETENTION, self.DAY)
+    def test_data_older_than_24h_is_not_loaded_and_is_removed_from_the_file_at_startup(self):
+        old, new = T0, T0 + 2 * self.DAY                                    # a file written before the container was down for 2 days
+        with open(self.path, "w") as fh:
+            for i in range(5): fh.write(json.dumps([old + i * 10, 1.0, 0.5, 1.5, -4.0]) + "\n")
+            for i in range(3): fh.write(json.dumps([new + i * 10, 1.0, 0.5, 1.5, -4.0]) + "\n")
+        h = History(self.path, 10, retention=self.DAY); n = h.load(now=new + 100)
+        self.assertEqual(n, 3); self.assertEqual([r[0] for r in self.lines()], [new, new + 10, new + 20]); self.assertEqual(h.file_lines, 3)
+    def test_startup_also_cleans_unreadable_lines(self):
+        with open(self.path, "w") as fh: fh.write("junk\n" + json.dumps([T0, 1.0, 0.5, 1.5, -4.0]) + "\n")
+        History(self.path, 10).load(now=T0 + 10); self.assertEqual(len(self.lines()), 1)
+    def test_expired_samples_leave_the_file_within_the_compaction_interval_while_running(self):
+        h = History(self.path, 10, retention=self.DAY); h.load(now=T0)
+        fill(h, T0, 20); h.flush()                                                                       # a burst at T0
+        t = T0 + self.DAY + 60                                                                           # a day later it has expired
+        fill(h, t, 5); h.flush()                                                                         # too soon after the last compaction? it was at T0, so no
+        self.assertTrue(all(r[0] >= t - self.DAY for r in self.lines()), "expired lines must not stay in the file")
+        self.assertEqual(len(self.lines()), len(h.samples))
+    def test_file_never_holds_much_more_than_24h(self):
+        h = History(self.path, 10, retention=3600); h.load(now=T0); t = T0
+        for _ in range(8 * 120):                                                                         # 8 hours of continuous polling, flushed every 30 s
+            for _ in range(3): h.add(t, 1.0, -4.0); t += 10
+            h.flush(t)
+        self.assertLessEqual(t - self.lines()[0][0], 3600 + History.COMPACT_EVERY + 60)                  # on disk: retention + one compaction interval at most
+        self.assertLessEqual(len(self.lines()), len(h.samples) + History.COMPACT_EVERY // 10 + 6)
+    def test_expiry_happens_even_if_no_new_samples_arrive(self):          # chrony down for a day: the poller still calls flush(now)
+        h = History(self.path, 10, retention=self.DAY); h.load(now=T0); fill(h, T0, 20); h.flush()
+        self.assertEqual(len(h.samples), 20)
+        h.flush(T0 + 3 * self.DAY); self.assertEqual(len(h.samples), 0); self.assertEqual(len(self.lines()), 0)
+    def test_survives_restart_and_recreation_with_the_same_volume(self):
+        h = History(self.path, 10, retention=self.DAY); h.load(now=T0); fill(h, T0, 50); h.close(); want = list(h.samples)   # container stopped (SIGTERM -> close)
+        for _ in range(3):                                                                               # restarted / recreated three times
+            h = History(self.path, 10, retention=self.DAY); n = h.load(now=T0 + 600); self.assertEqual(n, len(want)); h.close()
+        h = History(self.path, 10, retention=self.DAY); h.load(now=T0 + 600); self.assertEqual(list(h.samples), want)
+    def test_pending_samples_survive_a_crash_after_a_flush(self):
+        h = History(self.path, 10); fill(h, T0, 10); h.flush(); fill(h, T0 + 200, 5)                      # killed here: the last 5 were never flushed
+        self.assertEqual(History(self.path, 10).load(now=T0 + 300), 10)        # only what was flushed
+    def test_rewrite_is_atomic_no_tmp_left_behind(self):
+        h = History(self.path, 10, retention=100)
+        for burst in range(6): fill(h, T0 + burst * 1000, 8); h.flush()
+        self.assertFalse(os.path.exists(self.path + ".tmp"))
+
+
+class Storage(unittest.TestCase):
+    MI = ("22 1 0:21 / / rw - overlay overlay rw\n"
+          "30 22 8:1 /home/me/chrony-state /var/lib/chrony rw - ext4 /dev/sda1 rw\n"
+          "31 22 8:1 /x /data/with\\040space rw - ext4 /dev/sda1 rw\n")
+    def mi(self): 
+        p = os.path.join(tempfile.mkdtemp(), "mountinfo"); open(p, "w").write(self.MI); return p
+    def test_mounted_volume_is_durable(self):
+        st = app.storage_status("/var/lib/chrony", True, in_container=True, mountinfo=self.mi())
+        self.assertEqual((st["persist"], st["durable"]), (True, True))
+    def test_unmounted_dir_inside_the_container_is_not_durable(self):
+        self.assertIs(app.storage_status("/app/data", True, in_container=True, mountinfo=self.mi())["durable"], False)
+    def test_subdirectory_of_a_volume_is_durable_and_escaped_mount_points_work(self):
+        self.assertIs(app.storage_status("/var/lib/chrony/sub", True, in_container=True, mountinfo=self.mi())["durable"], True)
+        self.assertEqual(app._mount_point("/data/with space/x", self.mi()), "/data/with space")
+    def test_unknown_outside_a_container_or_without_mountinfo(self):
+        self.assertIsNone(app.storage_status("/x", True, in_container=False)["durable"])
+        self.assertIsNone(app.storage_status("/x", True, in_container=True, mountinfo="/nonexistent")["durable"])
+    def test_not_persisting(self):
+        st = app.storage_status("/var/lib/chrony", False, in_container=True, mountinfo=self.mi()); self.assertEqual((st["persist"], st["durable"]), (False, None))
