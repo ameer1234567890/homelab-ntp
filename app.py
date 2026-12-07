@@ -4,7 +4,7 @@ import hmac, json, math, os, random, re, shutil, signal, socket, subprocess, sys
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
-import alerts, events, sourcenames
+import alerts, events, served, sourcenames
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
@@ -459,6 +459,7 @@ def storage_status(path, persist, in_container=None, mountinfo="/proc/self/mount
 
 HISTORY = History(os.path.join(_data_dir(), "history.jsonl") if HISTORY_PERSIST and not DEMO else None, HISTORY_INTERVAL)
 HISTORY_STORAGE = storage_status(_data_dir(), bool(HISTORY.path))
+SERVED = served.Served(os.path.join(_data_dir(), "ntp-served.jsonl") if HISTORY_PERSIST and not DEMO else None, log=log)   # requests served, for 1h/24h/7d/30d/Forever
 
 # ---- event log: problems and recoveries, shown in the web UI (see events.py) ----
 EVENTS = events.EventLog(None if DEMO or os.environ.get("EVENTS_PERSIST", "1") == "0" else os.path.join(_data_dir(), "events.jsonl"),
@@ -590,6 +591,14 @@ def seed_demo_events(ev, now=None):
         (3600, "warn", "telegram", "Telegram delivery failing", "cannot reach Telegram: [Errno -3] Temporary failure in name resolution\nWill keep retrying.\nMessage: 🔴 ntp-1 · Time sync lost")]:
         ev.add(level, kind, title, detail, t=now - ago_s)
 
+def seed_demo_served(sv, now=None):
+    """Believable request counts: minute by minute for the last 25 hours, then one entry per hour back 40 days (some of it beyond the retained 30)."""
+    now = now or time.time()
+    def rate(t): return 40 + 25 * math.sin(t / 86400 * 2 * math.pi)       # requests per minute, busier at some hours
+    for k in range(25 * 60): sv.add(ntp=int(rate(now - k * 60) + random.randint(-5, 5)), drops=1 if k % 97 == 0 else 0, nke=1 if k % 211 == 0 else 0, now=now - k * 60)
+    for h in range(25, 40 * 24): sv.add(ntp=int(rate(now - h * 3600) * 60), drops=h % 5, nke=h % 3, now=now - h * 3600)
+    sv._fold(now)
+
 def seed_demo_history(h, now=None):
     now = now or time.time()
     for i in range(int(RETENTION / h.interval), 0, -1):
@@ -657,12 +666,16 @@ def poll_once():
         _seen_warns = now_warns
         tr = ch["tracking"]
         HISTORY.add(time.time(), tr["offset"] * 1e6, tr["freq_ppm"])
+        srv = ch.get("server") or {}
+        if DEMO: SERVED.add(ntp=random.randint(0, 4), drops=1 if random.random() < 0.02 else 0, nke=1 if random.random() < 0.01 else 0)
+        elif all(isinstance(srv.get(k), int) for k in ("ntp_hits", "ntp_drops", "nke_hits")):
+            SERVED.observe((srv["ntp_hits"], srv["ntp_drops"], srv["nke_hits"]))
 
 def poller():
     last_flush = time.time()
     while True:
         poll_once(); alert_tick()
-        if time.time() - last_flush >= 30: HISTORY.flush(time.time()); last_flush = time.time()
+        if time.time() - last_flush >= 30: HISTORY.flush(time.time()); SERVED.flush(); last_flush = time.time()
         time.sleep(POLL)
 
 class H(BaseHTTPRequestHandler):
@@ -727,7 +740,7 @@ class H(BaseHTTPRequestHandler):
             ch = decorate_chrony(snap.get("chrony") or {})
             if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE}).encode()
+            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows()}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
@@ -754,9 +767,11 @@ def _terminate(*_): raise SystemExit(0)   # lets `finally` below save history on
 
 if __name__ == "__main__":
     loaded = HISTORY.load()
-    if DEMO: seed_demo_history(HISTORY); seed_demo_events(EVENTS)
+    served_n = SERVED.load()
+    if DEMO: seed_demo_history(HISTORY); seed_demo_events(EVENTS); seed_demo_served(SERVED)
     elif HISTORY.path:
         print(f"history: loaded {loaded} samples from {HISTORY.path} (kept for {RETENTION // 3600}h)", flush=True)
+        print(f"served: loaded {served_n} minutes of request counts from {SERVED.path}; {SERVED.total[0]} requests served in total", flush=True)
         if HISTORY_STORAGE["durable"] is False:
             print(f"WARNING: history is stored inside the container ({HISTORY_STORAGE['dir']} is not a mounted volume), so it will be lost when the container is recreated. Mount a volume at {HISTORY_STORAGE['dir']}.", file=sys.stderr, flush=True)
     else: print("history: not persisted (HISTORY_PERSIST=0 or demo mode); it resets when the app restarts", flush=True)
@@ -770,4 +785,4 @@ if __name__ == "__main__":
     print(f"homelab-ntp on :{PORT} (demo={DEMO}, gps={'on' if GPS_ENABLED else 'disabled'})", flush=True)
     signal.signal(signal.SIGTERM, _terminate)
     try: ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
-    finally: HISTORY.close()
+    finally: HISTORY.close(); SERVED.close()

@@ -1,0 +1,160 @@
+"""Persistent count of NTP requests served, so the dashboard can show 1 hour / 24 hours / 7 days / 30 days / Forever,
+across container restarts and recreations (stdlib only).
+
+chrony's own counters (`chronyc serverstats`) restart from zero whenever chronyd restarts, so we record the *difference*
+between successive readings instead. Differences are kept per minute for 30 days (older minutes are folded into a running
+total, which is what "Forever" shows), in a JSON-lines file that is appended to and occasionally rewritten compactly.
+
+File format, one JSON value per line:
+  {"base": [ntp, drops, nke], "since": unix_time}        counts older than the retained minutes (written by rewrites)
+  [minute, ntp, drops, nke]                              requests counted in that minute
+  [minute, ntp, drops, nke, raw_ntp, raw_drops, raw_nke] same, plus chrony's counters at that moment (the last one is
+                                                         the reference for the next difference after a restart)
+Counters are [ntp requests, dropped requests, NTS-KE connections]."""
+import json, math, os, threading, time
+
+WINDOWS = {"1h": 60, "24h": 24 * 60, "7d": 7 * 24 * 60, "30d": 30 * 24 * 60}     # in minutes
+RETAIN_MINUTES = WINDOWS["30d"] + 60                                                # a little slack beyond the longest window
+COMPACT_EVERY = 6 * 3600
+_NUM = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+class Served:
+    def __init__(self, path=None, now=time.time, log=print):
+        self.path, self.now, self.log = path, now, log
+        self.lock = threading.Lock()
+        self.base, self.buckets, self.total = [0, 0, 0], {}, [0, 0, 0]
+        self.since = None            # when counting began
+        self.last_raw = None         # chrony's counters at the previous reading
+        self.pending, self.raw_dirty = {}, False     # minute -> counts not yet on disk; whether last_raw still has to be saved
+        self.file_lines, self.last_compact, self.rev = 0, 0.0, 0
+        self._wkey = self._wval = None
+
+    # ---------------------------------------------------------------- loading
+    def load(self, now=None):
+        """Read the file; returns the number of minutes kept. Expired minutes are folded into the base total, and a file
+        containing anything redundant (expired, duplicate or unreadable lines) is rewritten right away."""
+        now = self.now() if now is None else now
+        self.last_compact = now                             # (also when there is no file yet)
+        if not self.path: return 0
+        bad, lines, has_base, merged = 0, 0, False, {}
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                for ln in fh:
+                    lines += 1
+                    try: r = json.loads(ln)
+                    except ValueError: bad += 1; continue
+                    if isinstance(r, dict) and isinstance(r.get("base"), list) and len(r["base"]) == 3 and all(map(_NUM, r["base"])):
+                        has_base = True
+                        self.base = [self.base[i] + r["base"][i] for i in range(3)]
+                        s = r.get("since")
+                        if isinstance(s, (int, float)) and not isinstance(s, bool) and math.isfinite(s): self.since = s if self.since is None else min(self.since, s)
+                    elif isinstance(r, list) and len(r) in (4, 7) and all(map(_NUM, r)):
+                        m = merged.setdefault(r[0], [0, 0, 0])
+                        for i in range(3): m[i] += r[1 + i]
+                        if len(r) == 7: self.last_raw = r[4:7]
+                    else: bad += 1
+        except OSError: return 0
+        cutoff, folded = int(now // 60) - RETAIN_MINUTES, 0
+        for m, v in sorted(merged.items()):
+            if m < cutoff:
+                self.base = [self.base[i] + v[i] for i in range(3)]; folded += 1
+            else: self.buckets[m] = v
+        if merged:                                          # the earliest minute on file, even if it was just folded into the base
+            first = min(merged) * 60
+            self.since = first if self.since is None else min(self.since, first)
+        self.total = [self.base[i] + sum(v[i] for v in self.buckets.values()) for i in range(3)]
+        self.file_lines, self.last_compact = lines, now
+        if bad: self.log(f"served: ignored {bad} unreadable line(s) in {self.path}")
+        if bad or folded or lines != len(merged) + (1 if has_base else 0):     # expired, duplicate or unreadable lines: clean up now
+            with self.lock:
+                try: self._rewrite(now)
+                except OSError as e: self.log(f"served: cannot clean {self.path}: {e}")
+        return len(self.buckets)
+
+    # ---------------------------------------------------------------- counting
+    def observe(self, raw, now=None):
+        """Feed chrony's current counters (ntp, drops, nke). What is counted is the difference to the previous reading; a counter
+        that went down means chronyd restarted, so its whole value is new. Returns the difference."""
+        now = self.now() if now is None else now
+        raw = [max(0, int(x)) for x in raw]
+        with self.lock:
+            prev = self.last_raw
+            delta = list(raw) if prev is None else [raw[i] - prev[i] if raw[i] >= prev[i] else raw[i] for i in range(3)]
+            self.last_raw = raw
+            if prev is None or raw != prev:
+                self._add(now, delta); self.raw_dirty = True
+            return delta
+
+    def add(self, ntp=0, drops=0, nke=0, now=None):
+        """Count requests directly (demo data, tests)."""
+        with self.lock: self._add(self.now() if now is None else now, [ntp, drops, nke])
+
+    def _add(self, now, delta):                             # caller holds the lock
+        m = int(now // 60)
+        b, p = self.buckets.setdefault(m, [0, 0, 0]), self.pending.setdefault(m, [0, 0, 0])
+        for i in range(3): b[i] += delta[i]; p[i] += delta[i]; self.total[i] += delta[i]
+        if self.since is None or now < self.since: self.since = now
+        self.rev += 1
+
+    # ---------------------------------------------------------------- reading
+    def windows(self, now=None):
+        """{'1h': [ntp, drops, nke], '24h': ..., '7d': ..., '30d': ..., 'forever': ..., 'since': unix time or None}"""
+        now = self.now() if now is None else now
+        nm = int(now // 60)
+        with self.lock:
+            key = (nm, self.rev)
+            if self._wkey == key: return self._wval
+            acc = {k: [0, 0, 0] for k in WINDOWS}
+            for m, v in self.buckets.items():
+                age = max(0, nm - m)                        # minutes ago; 0 is the current minute
+                for k, span in WINDOWS.items():
+                    if age < span:
+                        a = acc[k]; a[0] += v[0]; a[1] += v[1]; a[2] += v[2]
+            acc["forever"] = list(self.total); acc["since"] = self.since
+            self._wkey, self._wval = key, acc
+            return acc
+
+    # ---------------------------------------------------------------- saving
+    def flush(self, now=None):
+        with self.lock: self._flush(self.now() if now is None else now)
+
+    def close(self): self.flush()
+
+    def _fold(self, now):                                   # minutes past the retention window go into the base total ("Forever" only)
+        cutoff = int(now // 60) - RETAIN_MINUTES
+        for m in [m for m in self.buckets if m < cutoff]:
+            v = self.buckets.pop(m); self.pending.pop(m, None)
+            for i in range(3): self.base[i] += v[i]
+
+    def _flush(self, now):
+        self._fold(now)
+        if not self.path: self.pending.clear(); self.raw_dirty = False; return
+        try:
+            if now - self.last_compact >= COMPACT_EVERY and self.file_lines > len(self.buckets) + 1:
+                self._rewrite(now)
+            elif self.pending or self.raw_dirty:
+                if not self.pending and self.last_raw: self.pending[int(now // 60)] = [0, 0, 0]      # counters changed but nothing was counted
+                items = sorted(self.pending.items())
+                with open(self.path, "a", encoding="utf-8") as fh:
+                    for i, (m, p) in enumerate(items):
+                        newest = i == len(items) - 1
+                        fh.write(json.dumps([m] + p + (self.last_raw if newest and self.raw_dirty and self.last_raw else []), separators=(",", ":")) + "\n")
+                self.file_lines += len(items)
+            self.pending.clear(); self.raw_dirty = False
+        except OSError as e:
+            self.log(f"served: cannot write {self.path}: {e}")
+            if len(self.pending) > 5000: self.pending = dict(sorted(self.pending.items())[-5000:])   # never grow without bound
+
+    def _rewrite(self, now):                                # caller holds the lock; the file becomes exactly the in-memory state
+        self._fold(now)
+        tmp, n = self.path + ".tmp", 0
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"base": self.base, "since": self.since}, separators=(",", ":")) + "\n"); n += 1
+            keys = sorted(self.buckets) or ([int(now // 60)] if self.last_raw else [])
+            for m in keys:
+                v = self.buckets.get(m, [0, 0, 0])
+                fh.write(json.dumps([m] + v + (self.last_raw if m == keys[-1] and self.last_raw else []), separators=(",", ":")) + "\n"); n += 1
+            fh.flush(); os.fsync(fh.fileno())
+        os.replace(tmp, self.path)
+        self.file_lines, self.last_compact, self.pending, self.raw_dirty = n, now, {}, False

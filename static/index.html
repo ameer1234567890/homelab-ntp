@@ -55,6 +55,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .seg{display:inline-flex;gap:2px;background:var(--chip);border-radius:8px;padding:2px;text-transform:none;letter-spacing:0}
 .seg button{border:0;background:none;color:var(--mute);font:inherit;font-size:12px;padding:3px 11px;border-radius:6px;cursor:pointer}
 .seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:var(--shadow);font-weight:600}
+.seg.sm{flex-wrap:wrap}.seg.sm button{padding:3px 7px}#svSel{margin:2px 0 4px}
 .seg button:focus-visible{outline:2px solid var(--acc)}
 .tip{position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.22);padding:8px 11px;font-size:12px;white-space:nowrap;z-index:5}
 .tip .tt{font-weight:600;margin-bottom:4px}.tip .tr{display:flex;justify-content:space-between;gap:16px;font-variant-numeric:tabular-nums}
@@ -137,7 +138,9 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
 
   <div class="card c3"><div class="lbl">Offset</div><div class="big" id="offset">–</div><div class="sub">vs. reference</div></div>
   <div class="card c3"><div class="lbl">Frequency error</div><div class="big" id="freq">–</div><div class="sub" id="skew"></div></div>
-  <div class="card c3"><div class="lbl">NTP requests served</div><div class="big" id="hits">–</div><div class="sub" id="drops"></div></div>
+  <div class="card c3"><div class="lbl">NTP requests served</div>
+    <span class="seg sm" id="svSel" role="group" aria-label="Interval"><button data-r="1h" title="Last hour">1h</button><button data-r="24h" title="Last 24 hours">24h</button><button data-r="7d" title="Last 7 days">7d</button><button data-r="30d" title="Last 30 days">30d</button><button data-r="forever" title="Since counting began">Forever</button></span>
+    <div class="big" id="hits">–</div><div class="sub" id="drops"></div><div class="sub" id="svNote"></div></div>
   <div class="card c3"><div class="lbl">Stratum</div><div class="big" id="stratum">–</div><div class="sub" id="ref"></div></div>
 
   <div class="card c4" id="gpsCard"><div class="lbl">GPS <span id="fix"></span></div>
@@ -213,7 +216,7 @@ function render(d){
   const [ov,ou]=dur(t.offset);$('offset').innerHTML=`${t.offset>=0?'+':''}${ov}<small>${ou}</small>`;
   $('freq').innerHTML=`${t.freq_ppm.toFixed(3)}<small>ppm</small>`;$('skew').textContent=`skew ${t.skew.toFixed(3)} ppm`;
   $('stratum').textContent=t.stratum;$('ref').textContent='ref: '+(t.ref_display||t.refid);
-  const s=c.server||{};$('hits').textContent=num(s.ntp_hits);$('drops').textContent=`${num(s.ntp_drops)} dropped · ${num(s.nke_hits)} NTS-KE`;
+  renderServed(d,c.server||{});
 
   // GPS (GPS_ENABLED=0: the panels are hidden and nothing below touches them)
   const gpsOff=d.gps_enabled===false||!!g.disabled;
@@ -338,6 +341,17 @@ function renderEvents(){
   $('evMore').hidden=all.length<=30;$('evInfo').textContent=`Showing ${shown.length} of ${all.length}`;$('evAll').textContent=evAll?'Show fewer':'Show all';}
 $('evProb').onchange=()=>{evKey='';renderEvents()};$('evAll').onclick=()=>{evAll=!evAll;evKey='';renderEvents()};
 $('evl').addEventListener('toggle',e=>{const id=+e.target.dataset.id;if(!id)return;e.target.open?evOpen.add(id):evOpen.delete(id)},true);
+// ---- NTP requests served: 1h / 24h / 7d / 30d / Forever, counted by the server and kept across restarts ----
+const SV_SPAN={'1h':3600,'24h':86400,'7d':7*86400,'30d':30*86400},SV_NAME={'1h':'last hour','24h':'last 24 hours','7d':'last 7 days','30d':'last 30 days',forever:'all time'};
+let svRange=(()=>{try{const r=localStorage.getItem('servedRange');return r in SV_NAME?r:'24h'}catch(e){return'24h'}})();
+function renderServed(d,s){
+  document.querySelectorAll('#svSel button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.r===svRange));
+  const sv=d.served,w=sv&&sv[svRange];
+  if(!w){$('hits').textContent=num(s.ntp_hits);$('drops').textContent=`${num(s.ntp_drops)} dropped · ${num(s.nke_hits)} NTS-KE`;$('svNote').textContent='since the NTP service started';return}   // older server: chrony's own counters
+  $('hits').textContent=num(w[0]);$('drops').textContent=`${num(w[1])} dropped · ${num(w[2])} NTS-KE`;
+  const since=sv.since,now=Date.now()/1000,date=since?new Date(since*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
+  $('svNote').textContent=svRange==='forever'?(since?'counted since '+date:''):(since&&since>now-SV_SPAN[svRange]+3600?'counted since '+date+' (not yet a full interval)':SV_NAME[svRange]);}
+$('svSel').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;svRange=b.dataset.r;try{localStorage.setItem('servedRange',svRange)}catch(e){}if(status)render(status)});
 function startSrcEdit(key,cell,cur,label){
   editing='src:'+key;
   cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(label)}" value="${esc(cur)}" aria-label="Source name"><button>Save</button><button>Cancel</button></div>`;

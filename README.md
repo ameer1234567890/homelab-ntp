@@ -178,7 +178,7 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/status` | Current chrony and GPS data, errors, client names and alert status (`alerts`: configured, monitoring, active alerts, last error; never the token or chat ID) |
+| `GET /api/status` | Current chrony and GPS data, errors, client names and alert status (`alerts`: configured, monitoring, active alerts, last error; never the token or chat ID), and `served`: `{"1h": [requests, dropped, NTS-KE], "24h": ..., "7d": ..., "30d": ..., "forever": ..., "since": unix time}` |
 | `GET /api/history?range=1h\|6h\|24h` | Offset history: `points` are `[time, mean_µs, min_µs, max_µs, freq_ppm]`, averaged into at most ~500 buckets of `bucket` seconds |
 | `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes. Must be sent as `Content-Type: application/json`; browser requests must come from the dashboard's own origin (see Security notes) |
 | `POST /api/sources/name` | Body `{"key": "time.google.com", "name": "Big G"}`; empty name removes it. Use the `key` field of a source from `/api/status`. Same origin rules as above |
