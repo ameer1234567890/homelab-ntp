@@ -40,11 +40,18 @@ class Tick(Base):
         self.set_state(error="chronyc tracking failed: 506 Cannot talk to daemon", gps=dict(connected=True, mode=1, used=0, seen=3, age=1, error=None))
         app.alert_tick(); app.alert_tick()
         self.assertEqual(len(self.sent), 2); self.assertIn("Time sync lost", self.sent[1]); self.assertIn("506", self.sent[1])
-    def test_nothing_happens_when_unconfigured_or_in_demo(self):
+    def test_nothing_happens_in_demo(self):
         self.set_state(leap="Not synchronised")
-        with mock.patch.object(app.TELEGRAM, "token", ""): app.alert_tick()
         with mock.patch.object(app, "DEMO", True): app.alert_tick()
         self.assertEqual(self.sent, [])
+    def test_without_telegram_nothing_is_queued_but_problems_still_reach_the_event_log(self):
+        a = alerts.Alerts(send=app._alert_send, name="ntp-1", after=0, recover_after=0, grace=0, store=None, report=app.record)
+        mock.patch.object(app, "ALERTS", a).start(); ev = app.events.EventLog(None); mock.patch.object(app, "EVENTS", ev).start()
+        self.set_state(leap="Not synchronised")
+        with mock.patch.object(app.TELEGRAM, "token", ""), mock.patch.object(app.TELEGRAM, "enqueue") as enq: app.alert_tick()
+        enq.assert_not_called()
+        got = ev.query(); self.assertEqual([(e["level"], e["kind"], e["title"]) for e in got], [("error", "sync", "Time sync lost")])
+        self.assertIn("Not synchronised", got[0]["detail"])
     def test_evaluation_errors_never_escape(self):
         with mock.patch.object(alerts, "evaluate", side_effect=RuntimeError("bug")): app.alert_tick()
         app.log.assert_called()

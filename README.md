@@ -21,6 +21,7 @@ It bundles three things, supervised by one tiny init script:
 - **Time sources table** with friendly source names (Cloudflare, Google, NTP Pool… with the IP address in a tooltip, and your own names), chrony's selection state (selected, combined, excluded, falseticker...), plus per-source frequency, standard deviation and sample count, and a summary of how many sources are online, offline or still unresolved
 - **Clients table** with request/drop counts, **editable client names** shown instead of IP addresses, and the ability to **delete one client or all of them** together with their saved data; with more than 10 clients it **paginates** (10, 25, 50 or 100 rows per page, remembered in your browser)
 - **Light on resources:** the page stops polling while its browser tab is hidden and refreshes immediately when you switch back (the server keeps recording history either way)
+- **Events panel** listing every problem and recovery (sync lost, GPS, falseticker, chrony or gpsd errors, Telegram delivery failures) with full diagnostic details, kept across restarts
 - **Telegram alerts** when time sync is lost, the GPS fix is lost, or chrony flags a source as a falseticker, with recovery messages, flap protection and retry when the internet is down (see below)
 - **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
 - Self-healing: if gpsd, chronyd or the dashboard crashes, it is restarted after 3 seconds
@@ -73,6 +74,16 @@ What "delete" can and cannot do: chronyd keeps its client log in memory and can 
 **Naming clients.** Click the ✏️ next to any client, type a name, and press Enter (Esc cancels). Saving an empty name removes it. Names are keyed by IP address and stored in `client-names.json` inside the `./chrony-state` volume, so they survive restarts and rebuilds. Clients are shown by IP (not reverse-DNS) so a name always stays attached to the same device.
 
 **Reading the GPS card.** The *Receiver* row shows what gpsd detected (hover for the full chip and firmware strings). The legend shows `used/seen` satellites per constellation; if only GPS-family satellites are reported, a note says so (see Troubleshooting). In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
+
+## Events and error details
+
+Whenever something goes wrong or recovers, the dashboard records an **event**: time sync lost or restored, GPS fix lost, a source flagged as a falseticker, chrony or gpsd becoming unreadable, chrony output that could not be parsed, and Telegram messages that could not be delivered. The **Events** panel at the bottom of the page shows them newest first; click an event to expand its details, tick *Problems only* to hide recoveries, and problems that are still ongoing are pinned in red above the list. Events are saved in `events.jsonl` in the data directory, so they survive restarts; the last `EVENT_LOG_SIZE` (default 500) are kept. They are recorded even if Telegram is not set up.
+
+Each problem notification (Telegram and the Events panel) includes what you need to diagnose it, not just a one-line reason:
+
+- **Time sync lost:** when it began, the current reference and leap status, offset, RMS and root delay/dispersion, how many sources are answering, and one line per source (state, stratum, reach, time since its last reply, offset). If chrony itself is unreadable: how long ago the last good read was.
+- **GPS fix lost:** fix type, satellites used/seen, HDOP/PDOP, seconds since the receiver last reported, the receiver model and port, and how chrony sees the GPS source.
+- **Falseticker:** the source's own numbers, plus the offsets of the sources that agree.
 
 ## Telegram alerts
 
@@ -135,6 +146,8 @@ Set these under `environment:` in `docker-compose.yml`.
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | unset | Enable Telegram alerts. Either can instead be given as `..._FILE` pointing at a file (Docker secrets) |
 | `ALERT_ON` | `sync,gps,falseticker` | Which alert types are active |
 | `ALERT_GPS` | `auto` | `auto`: GPS alerts only if a GPS device exists (or gpsd is remote); `on` / `off` to force |
+| `EVENT_LOG_SIZE` | `500` | How many events the Events panel keeps (older ones are dropped) |
+| `EVENTS_PERSIST` | `1` | `0` keeps events in memory only, not in `events.jsonl` |
 | `ALERT_NAME` | container hostname | Name shown in messages |
 | `ALERT_URL` | none | Adds an "Open dashboard" link to each message, e.g. `http://ntp.lan:5433` |
 | `ALERT_AFTER` / `ALERT_RECOVER_AFTER` | `60` / `30` | Seconds a problem must last, and be gone, before a message is sent |
@@ -276,7 +289,8 @@ Layout:
 ```
 app.py           backend + JSON API
 supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
-alerts.py        Telegram alerts: conditions, debounce state machine, delivery
+alerts.py        Telegram alerts: conditions, diagnostic details, debounce state machine, delivery
+events.py        Persistent event log behind the Events panel
 sourcenames.py   friendly source names: provider catalog, name matching, display rules
 static/index.html  the whole UI (HTML, CSS, JS in one file)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon

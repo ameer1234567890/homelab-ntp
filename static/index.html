@@ -84,6 +84,18 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
 #pwDlg input{width:100%;box-sizing:border-box;font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 #pwDlg .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
 #pwDlg button{font:inherit;font-size:13px;border:0;border-radius:8px;padding:6px 14px;cursor:pointer;background:var(--chip);color:var(--ink)}#pwDlg button.go{background:var(--acc);color:#fff}
+.evl{list-style:none;margin:0;padding:0;max-height:440px;overflow:auto}
+.ev{border-top:1px solid var(--line)}.evl>.ev:first-child{border-top:0}
+.ev summary,.ev .evh{display:grid;grid-template-columns:14px 1fr auto;gap:0 10px;align-items:baseline;padding:9px 0;cursor:pointer;list-style:none}
+.ev .evh{cursor:default}.ev summary::-webkit-details-marker{display:none}
+.ev .dot{width:9px;height:9px;border-radius:50%;background:var(--mute);align-self:start;margin-top:5px}
+.ev.error .dot{background:var(--bad)}.ev.warn .dot{background:var(--warn)}.ev.ok .dot{background:var(--ok)}
+.ev .tt{font-weight:600}.ev .sub{grid-column:2;color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev[open] .sub{display:none}.ev .tm{color:var(--mute);font-size:12px;white-space:nowrap;grid-row:1;grid-column:3}
+.ev pre{margin:0 0 10px 24px;white-space:pre-wrap;word-break:break-word;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}
+.evact{border:1px solid var(--bad);background:color-mix(in srgb,var(--bad) 10%,var(--card));border-radius:10px;padding:2px 12px;margin-bottom:10px}
+.evact .evh{padding:8px 0}.evact .evh+.evh{border-top:1px solid var(--line)}.evact .evd{grid-column:2/4;color:var(--mute);font-size:12px}
+.evbad{color:var(--bad)}
 .pager{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--mute)}
 .pager .pgc{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pager button,.pager select{font:inherit;font-size:12px;color:var(--ink);background:var(--chip);border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
@@ -148,6 +160,9 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
       <span class="pgc"><label>Rows per page <select id="cps"><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
         <button id="cprev" type="button">‹ Prev</button><span id="cpnum"></span><button id="cnext" type="button">Next ›</button></span></div>
     <div class="cmsg" id="cmsg" role="status" aria-live="polite"></div></div>
+  <div class="card c12" id="evCard"><div class="lbl"><span>Events <span id="evn"></span></span><span class="cact"><label><input type="checkbox" id="evProb"> Problems only</label></span></div>
+    <div id="evAct"></div><ul class="evl" id="evl"></ul><div class="empty" id="evEmpty" hidden>Nothing has gone wrong yet.</div>
+    <div class="pager" id="evMore" hidden><span id="evInfo"></span><button type="button" id="evAll">Show all</button></div></div>
 </div>
 </div>
 
@@ -181,7 +196,7 @@ function render(d){
   const c=d.chrony||{},t=c.tracking,g=d.gps||{};
   $('demo').hidden=!d.demo;
   renderAlerts(d.alerts);
-  status=d;applyStatus();
+  status=d;applyStatus();syncEvents(d);
   const w=(c.warnings||[]);$('warn').hidden=!w.length;$('warn').textContent=w.length?'⚠ '+w.slice(0,3).join(' · ')+(w.length>3?` (+${w.length-3} more)`:''):'';
   if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
   const upd=Math.round(Date.now()/1000-d.updated);
@@ -295,6 +310,29 @@ async function post(url,body){
       bad=d.error==='wrong password'?'Wrong password, try again.':'Password required.';continue}
     if(r.ok&&editPw){try{sessionStorage.setItem('editPw',editPw)}catch(e){}}
     return {r,d}}}
+// ---- events: problems and recoveries (GET /api/events), reloaded only when the server's counter moves ----
+let evRev=-1,evData=null,evBusy=false,evAll=false,evKey='';const evOpen=new Set();
+function rel(s){s=Math.max(0,Math.round(s));return s<60?s+'s ago':s<3600?Math.floor(s/60)+'m ago':s<86400?Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m ago':Math.floor(s/86400)+'d ago'}
+function when(t){return new Date(t*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+async function loadEvents(){
+  if(evBusy)return;evBusy=true;
+  try{const r=await fetch('/api/events',{cache:'no-store'});if(r.ok){const d=await r.json();evData=d;evRev=d.rev;evKey='';renderEvents()}}catch(e){}finally{evBusy=false}}
+function syncEvents(d){
+  if(d.events_rev!==undefined&&d.events_rev!==evRev)loadEvents();else renderEvents();
+  const n=d.problems||0;$('evn').innerHTML=n?`<span class="evbad">· ${n} active</span>`:'';}
+function renderEvents(){
+  if(!evData)return;
+  const prob=$('evProb').checked,now=Date.now()/1000;
+  const key=[evRev,prob,evAll,Math.floor(now/30),(evData.active||[]).length].join('|');if(key===evKey)return;evKey=key;   // don't rebuild (and collapse/deselect) on every poll
+  const act=evData.active||[];
+  $('evAct').innerHTML=act.length?`<div class="evact">${act.map(a=>`<div class="evh"><span class="dot" style="background:var(--bad)"></span><span class="tt">${esc(a.title)}</span><span class="tm">since ${esc(when(a.since))} · ${esc(rel(now-a.since))}</span><div class="evd">${esc(a.detail||'')}</div></div>`).join('')}</div>`:'';
+  const all=(evData.events||[]).filter(e=>!prob||e.level==='error'||e.level==='warn'),shown=evAll?all:all.slice(0,30);
+  $('evl').innerHTML=shown.map(e=>{const first=(e.detail||'').split('\n')[0];
+    return `<li class="ev ${esc(e.level)}"><details data-id="${e.id}"${evOpen.has(e.id)?' open':''}><summary><span class="dot"></span><span class="tt">${esc(e.title)}</span><span class="tm" title="${esc(when(e.t))}">${esc(rel(now-e.t))}</span>${first?`<span class="sub">${esc(first)}</span>`:''}</summary>${e.detail?`<pre>${esc(when(e.t)+'\n'+e.detail)}</pre>`:''}</details></li>`}).join('');
+  $('evEmpty').hidden=all.length>0;$('evEmpty').textContent=prob&&(evData.events||[]).length?'No problems recorded.':'Nothing has gone wrong yet.';
+  $('evMore').hidden=all.length<=30;$('evInfo').textContent=`Showing ${shown.length} of ${all.length}`;$('evAll').textContent=evAll?'Show fewer':'Show all';}
+$('evProb').onchange=()=>{evKey='';renderEvents()};$('evAll').onclick=()=>{evAll=!evAll;evKey='';renderEvents()};
+$('evl').addEventListener('toggle',e=>{const id=+e.target.dataset.id;if(!id)return;e.target.open?evOpen.add(id):evOpen.delete(id)},true);
 function startSrcEdit(key,cell,cur,label){
   editing='src:'+key;
   cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(label)}" value="${esc(cur)}" aria-label="Source name"><button>Save</button><button>Cancel</button></div>`;

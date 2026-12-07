@@ -5,7 +5,7 @@ Three parts, each testable on its own:
   Alerts      debounces that into problem / reminder / recovered messages, remembers what is active across restarts
   Telegram    delivers messages: queued, retried with backoff (the internet may be down exactly when sync is lost)
 """
-import html, json, math, os, queue, threading, time, urllib.error, urllib.request
+import html, json, math, os, queue, re, threading, time, urllib.error, urllib.request
 
 
 def secret(name, default=""):
@@ -58,6 +58,78 @@ def _gps_problem(g):
     return None
 
 
+def _label(s):
+    """Friendly source name, plus the IP so pool members can be told apart."""
+    label = s.get("display") or s["name"]
+    if s.get("ip") and s["ip"] != label: label += f" ({s['ip']})"
+    return label
+
+
+STATE_WORDS = {"*": "selected", "+": "combined", "-": "not combined", "?": "unreachable", "x": "falseticker", "~": "too variable"}
+
+
+def _src_line(s):
+    bits = [STATE_WORDS.get(s.get("state"), str(s.get("state")))]
+    if s.get("stratum") is not None: bits.append(f"stratum {s['stratum']}")
+    if s.get("reach") is not None: bits.append(f"reach {s['reach']}")
+    if s.get("lastrx") is not None: bits.append(f"last reply {fmt_dur(s['lastrx'])} ago")
+    elif s.get("reach") == "0": bits.append("never replied")
+    if s.get("offset") is not None: bits.append(f"offset {fmt_offset(s['offset'])}")
+    return f"{_label(s)}: " + ", ".join(bits)
+
+
+def _ref_line(t):
+    ref = t.get("ref_display") or t.get("refid")
+    return f"Reference: {ref}" + (f" (stratum {t['stratum']})" if t.get("stratum") is not None else "") + (f", leap status: {t['leap']}" if t.get("leap") else "")
+
+
+def describe(snap, key, now=None):
+    """Extra facts that help to diagnose the problem behind alert `key`, as a list of short lines (never raises)."""
+    try: return _describe(snap, key, now if now is not None else time.time())
+    except Exception: return []
+
+
+def _describe(snap, key, now):
+    ch, error = snap.get("chrony") or {}, snap.get("error")
+    t, sources, cat, lines = ch.get("tracking") or {}, ch.get("sources") or [], key.partition(":")[0], []
+    if cat == "sync":
+        if error:
+            if snap.get("updated"): lines.append(f"Last successful chrony read: {fmt_dur(now - snap['updated'])} ago")
+            if snap.get("error_since"): lines.append(f"chrony has been unreadable for {fmt_dur(now - snap['error_since'])}")
+            return lines
+        if t:
+            lines.append(_ref_line(t))
+            stats = [f"{n} {fmt_offset(t[k])}" for n, k in (("last offset", "last_offset"), ("RMS", "rms"), ("root delay", "root_delay"), ("root dispersion", "root_disp")) if t.get(k) is not None]
+            if stats: lines.append(", ".join(stats)[0].upper() + ", ".join(stats)[1:])
+        up = [s for s in sources if s.get("reach") not in (None, "0")]
+        lines.append(f"{len(up)} of {len(sources)} source(s) answering" if sources else "No time sources are configured or visible")
+        lines += ["• " + _src_line(s) for s in sources[:6]]
+        if len(sources) > 6: lines.append(f"… and {len(sources) - 6} more")
+    elif cat == "gps":
+        g = snap.get("gps") or {}
+        if not g.get("connected"):
+            lines.append("gpsd has not delivered any data" + (f": {g['error']}" if g.get("error") else ""))
+        else:
+            lines.append(f"Fix: {({0: 'unknown', 1: 'none', 2: '2D', 3: '3D'}).get(g.get('mode'), g.get('mode'))}, "
+                         f"{g.get('used', 0)} of {g.get('seen', 0)} satellites used")
+            if g.get("hdop") is not None: lines.append(f"HDOP {g['hdop']}" + (f", PDOP {g['pdop']}" if g.get("pdop") is not None else ""))
+            if g.get("age") is not None: lines.append(f"Last update from the receiver: {fmt_dur(g['age'])} ago")
+        r = g.get("receiver") or {}
+        if r.get("driver") or r.get("path"):
+            lines.append("Receiver: " + " ".join(str(x) for x in (r.get("driver"), r.get("path"), f"@{r['bps']} bps" if r.get("bps") else None) if x))
+        gs = next((s for s in sources if s.get("name") == "GPS" or s.get("display") == "GPS"), None)
+        if gs: lines.append("chrony sees it as: " + _src_line(gs))
+        if t: lines.append(_ref_line(t).replace("Reference:", "chrony is using:", 1))
+    elif cat == "falseticker":
+        label = key.partition(":")[2]
+        s = next((s for s in sources if _label(s) == label), None)
+        if s: lines.append(_src_line(s))
+        good = [x for x in sources if x.get("state") in ("*", "+")]
+        if good: lines.append("Agreeing sources: " + "; ".join(f"{_label(x)} {fmt_offset(x.get('offset', 0))}" for x in good[:4]))
+        if t: lines.append(_ref_line(t))
+    return lines
+
+
 def evaluate(snap, monitored, gps_expected):
     """-> (conditions, info, evaluated) or None when there is nothing to judge yet.
     conditions: {key: problem text or None}; keys are 'sync', 'gps', 'falseticker:<source>'.
@@ -80,8 +152,7 @@ def evaluate(snap, monitored, gps_expected):
         evaluated.add("falseticker")
         for s in sources:
             if s.get("state") == "x":
-                label = s.get("display") or s["name"]          # friendly name, plus the IP so you can tell pool members apart
-                if s.get("ip") and s["ip"] != label: label += f" ({s['ip']})"
+                label = _label(s)
                 conds[f"falseticker:{label}"] = (f"chrony excluded it from time selection: its offset ({fmt_offset(s.get('offset', 0))}) "
                                                      "disagrees with the other sources.")
     return conds, info, evaluated
@@ -99,8 +170,9 @@ class Alerts:
     `recover_after`; both stop flapping. Nothing is judged during the first `grace` seconds after start (sync and the first
     GPS fix legitimately take a while). Active alerts are saved to `store`, so a restart neither repeats them nor loses
     the 'resolved' message."""
-    def __init__(self, send, name, after=60, recover_after=30, grace=600, repeat=0, url="", store=None, log=print, now=time.time):
+    def __init__(self, send, name, after=60, recover_after=30, grace=600, repeat=0, url="", store=None, log=print, now=time.time, report=None):
         self.send, self.name, self.after, self.recover_after, self.grace, self.repeat = send, name, after, recover_after, grace, repeat
+        self.report = report or (lambda *a, **k: None)     # report(level, kind, title, detail): feeds the web UI's event log
         self.url, self.store, self.log, self.now = url, store, log, now
         self.t0, self.keys, self.lock = now(), {}, threading.Lock()
         self._load()
@@ -124,10 +196,11 @@ class Alerts:
             os.replace(tmp, self.store)
         except OSError as e: self.log(f"alerts: cannot save state: {e}")
 
-    def _msg(self, icon, head, detail, extra=""):
+    def _msg(self, icon, head, detail, extra="", lines=()):
         text = f"{icon} <b>{html.escape(self.name)}</b> · {html.escape(head)}"
         if detail: text += f"\n{html.escape(detail)}"
         if extra: text += f"\n{html.escape(extra)}"
+        if lines: text += "\n\n" + "\n".join(html.escape(x if x.startswith("•") else "· " + x) for x in lines)
         if self.url: text += f'\n<a href="{html.escape(self.url, quote=True)}">Open dashboard</a>'
         return text
 
@@ -135,8 +208,9 @@ class Alerts:
         with self.lock:
             return [dict(key=k, title=_titles(k)[0], detail=v["text"], since=v["began"]) for k, v in self.keys.items() if v["active"]]
 
-    def update(self, conds, info=None, evaluated=None, now=None):
-        now, info, changed = now or self.now(), info or {}, False
+    def update(self, conds, info=None, evaluated=None, now=None, context=None):
+        """context: {key: [lines]} with diagnostic facts for each problem, added to the notification and the event log."""
+        now, info, context, changed = now or self.now(), info or {}, context or {}, False
         if now - self.t0 < self.grace: return
         with self.lock:
             for key in set(conds) | set(self.keys):
@@ -145,18 +219,21 @@ class Alerts:
                 st = self.keys.setdefault(key, dict(began=None, active=False, sent_at=0, clear_since=None, text=""))
                 bad_title, ok_title = _titles(key)
                 if msg:
-                    st["clear_since"], st["text"] = None, msg
+                    st["clear_since"], st["text"], st["ctx"] = None, msg, list(context.get(key) or [])
                     if st["began"] is None: st["began"] = now
                     if not st["active"] and now - st["began"] >= self.after:
                         st["active"], st["sent_at"], changed = True, now, True
-                        self.send(self._msg("🔴", bad_title, msg))
+                        since = time.strftime("%H:%M:%S", time.gmtime(st["began"])) + " UTC"
+                        self.send(self._msg("🔴", bad_title, msg, f"Since {since}.", st["ctx"]))
+                        self.report("error", key.partition(":")[0], bad_title, "\n".join([msg, f"Since {since}.", *st["ctx"]]))
                     elif st["active"] and self.repeat and now - st["sent_at"] >= self.repeat:
                         st["sent_at"] = now
-                        self.send(self._msg("🔴", "Still: " + bad_title, msg, f"Ongoing for {fmt_dur(now - st['began'])}."))
+                        self.send(self._msg("🔴", "Still: " + bad_title, msg, f"Ongoing for {fmt_dur(now - st['began'])}.", st.get("ctx") or []))
                 elif st["active"]:
                     if st["clear_since"] is None: st["clear_since"] = now
                     if now - st["clear_since"] >= self.recover_after:
                         self.send(self._msg("🟢", ok_title, info.get(key.partition(":")[0], ""), f"Resolved after {fmt_dur(now - st['began'])}."))
+                        self.report("ok", key.partition(":")[0], ok_title, "\n".join(x for x in (info.get(key.partition(":")[0], ""), f"Resolved after {fmt_dur(now - st['began'])}.") if x))
                         del self.keys[key]; changed = True
                 else:
                     del self.keys[key]   # was only pending (never announced) and has cleared
@@ -170,9 +247,10 @@ class Telegram:
     PERMANENT = (400, 401, 403, 404)         # bad token / unknown chat / bot blocked: retrying cannot help
 
     def __init__(self, token, chat_id, api="https://api.telegram.org", urlopen=urllib.request.urlopen, sleep=time.sleep,
-                 log=print, now=time.time, queue_size=100):
+                 log=print, now=time.time, queue_size=100, report=None):
         self.token, self.chat_id, self.api = token or "", str(chat_id or ""), api.rstrip("/")
         self.urlopen, self.sleep, self.log, self.now = urlopen, sleep, log, now
+        self.report = report or (lambda *a, **k: None)
         self.q, self.last_error, self.last_sent, self._thread = queue.Queue(maxsize=queue_size), None, None, None
 
     @property
@@ -200,8 +278,12 @@ class Telegram:
 
     def send_test(self, text):
         ok, err, _, _ = self.send_once(text)
-        if ok: self.last_sent, self.last_error = self.now(), None
-        else: self.last_error = err
+        if ok:
+            if self.last_error: self.report("ok", "telegram", "Telegram delivery works again", "The test message was delivered.")
+            self.last_sent, self.last_error = self.now(), None
+        else:
+            self.report("warn", "telegram", "Telegram test message failed", err or "")
+            self.last_error = err
         return {"ok": ok, "error": err}
 
     def enqueue(self, text):
@@ -225,12 +307,18 @@ class Telegram:
             late = self.now() - created
             body = text if late < 90 else text + f"\n<i>(delayed, happened at {time.strftime('%H:%M:%S', time.gmtime(created))} UTC)</i>"
             ok, err, permanent, retry_after = self.send_once(body)
+            what = html.unescape(re.sub(r"<[^>]+>", "", text)).strip().splitlines()[0][:120] if text.strip() else ""
             if ok:
+                if self.last_error: self.report("ok", "telegram", "Telegram delivery recovered", f"Delivered: {what}")
                 self.last_sent, self.last_error = self.now(), None; return True
-            if err != self.last_error: self.log(f"alerts: {err}")
+            if err != self.last_error:
+                self.log(f"alerts: {err}")
+                self.report("warn", "telegram", "Telegram delivery failing",
+                            f"{err}\n" + ("Not retrying: this error will not go away by itself." if permanent else "Will keep retrying.") + f"\nMessage: {what}")
             self.last_error = err
             if permanent or late > self.MAX_AGE:
-                self.log("alerts: dropping a message that could not be delivered"); return False
+                self.log("alerts: dropping a message that could not be delivered")
+                self.report("error", "telegram", "Notification dropped", f"Could not be delivered: {what}\nLast error: {err}"); return False
             self.sleep(retry_after or self.BACKOFF[min(attempt, len(self.BACKOFF) - 1)]); attempt += 1
 
     def _worker(self):

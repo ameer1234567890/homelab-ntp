@@ -4,7 +4,7 @@ import hmac, json, math, os, random, re, shutil, signal, socket, subprocess, sys
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
-import alerts, sourcenames
+import alerts, events, sourcenames
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
@@ -416,15 +416,25 @@ class History:
 
 HISTORY = History(os.path.join(_data_dir(), "history.jsonl") if HISTORY_PERSIST and not DEMO else None, HISTORY_INTERVAL)
 
+# ---- event log: problems and recoveries, shown in the web UI (see events.py) ----
+EVENTS = events.EventLog(None if DEMO or os.environ.get("EVENTS_PERSIST", "1") == "0" else os.path.join(_data_dir(), "events.jsonl"),
+                         size=_env_num("EVENT_LOG_SIZE", 500, 10), log=log)
+def record(level, kind, title, detail=""):
+    """Add to the event log; never raises."""
+    try: EVENTS.add(level, kind, title, detail)
+    except Exception as e: log(f"events: {e!r}")
+
 # ---- Telegram alerts (see alerts.py) ----
 ALERT_ON = {x.strip() for x in os.environ.get("ALERT_ON", "sync,gps,falseticker").split(",") if x.strip()}
 GPS_DEVICE = os.environ.get("GPS_DEVICE", "/dev/ttyACM0")
 _gps_alert = os.environ.get("ALERT_GPS", "auto").strip().lower()      # auto: only when a GPS device is present (or gpsd is remote)
 GPS_EXPECTED = GPS_ENABLED and (True if _gps_alert == "on" else False if _gps_alert == "off" else (os.path.exists(GPS_DEVICE) or GPSD[0] not in ("127.0.0.1", "localhost")))
 TELEGRAM = alerts.Telegram(alerts.secret("TELEGRAM_BOT_TOKEN"), alerts.secret("TELEGRAM_CHAT_ID"),
-                           api=os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org"), log=log)
+                           api=os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org"), log=log, report=record)
 ALERT_NAME = os.environ.get("ALERT_NAME") or socket.gethostname()
-ALERTS = alerts.Alerts(send=TELEGRAM.enqueue, name=ALERT_NAME, after=_env_num("ALERT_AFTER", 60, 0),
+def _alert_send(text):
+    if TELEGRAM.configured: TELEGRAM.enqueue(text)     # without Telegram, problems still reach the event log, just no message
+ALERTS = alerts.Alerts(send=_alert_send, report=record, name=ALERT_NAME, after=_env_num("ALERT_AFTER", 60, 0),
                        recover_after=_env_num("ALERT_RECOVER_AFTER", 30, 0), grace=_env_num("ALERT_STARTUP_GRACE", 600, 0),
                        repeat=_env_num("ALERT_REPEAT_MINUTES", 0, 0) * 60, url=os.environ.get("ALERT_URL", ""),
                        store=os.path.join(_data_dir(), "alerts-active.json"), log=log)
@@ -432,18 +442,18 @@ _last_test = [0.0]
 
 def alert_tick():
     """Judge the current state and let the alert state machine announce changes. Never raises."""
-    if DEMO or not TELEGRAM.configured: return
+    if DEMO: return
     try:
         with lock: snap = dict(state)
         snap["chrony"] = decorate_chrony(snap.get("chrony") or {})
         res = alerts.evaluate(snap, ALERT_ON, GPS_EXPECTED)
-        if res: ALERTS.update(*res)
+        if res: ALERTS.update(*res, context={k: alerts.describe(snap, k) for k, v in res[0].items() if v})
     except Exception as e: log(f"alerts: evaluation failed: {e!r}")
 
 def alert_status():
     on = TELEGRAM.configured
     return dict(configured=on, monitoring=[c for c in ("sync", "gps", "falseticker") if c in ALERT_ON and (c != "gps" or GPS_EXPECTED)],
-                active=ALERTS.active() if on else [], last_sent=TELEGRAM.last_sent, last_error=TELEGRAM.last_error,
+                active=ALERTS.active(), last_sent=TELEGRAM.last_sent, last_error=TELEGRAM.last_error,
                 queued=TELEGRAM.q.qsize(), grace_left=max(0, int(ALERTS.grace - (time.time() - ALERTS.t0))) if on else 0)
 
 # ---- GNSS constellation names ----
@@ -486,7 +496,7 @@ def gps_loop():
     while True:
         try:
             with socket.create_connection(GPSD, timeout=5) as s:
-                if gps.pop("error", None): log("gpsd: reconnected")
+                if gps.pop("error", None): log("gpsd: reconnected"); record("ok", "gpsd", "gpsd connection restored", f"Reading from {GPSD[0]}:{GPSD[1]} again.")
                 s.sendall(b'?WATCH={"enable":true,"json":true};\n')
                 s.settimeout(30)
                 buf = b""
@@ -499,11 +509,11 @@ def gps_loop():
                         try: gps_handle(json.loads(line))
                         except ValueError: continue
             msg = "gpsd closed the connection"   # reached only when recv() returned b""
-            if gps.get("error") != msg: log("gpsd: " + msg)
+            if gps.get("error") != msg: log("gpsd: " + msg); record("warn", "gpsd", "gpsd connection problem", msg)
             gps["error"] = msg
         except Exception as e:
             msg = f"cannot read from gpsd at {GPSD[0]}:{GPSD[1]}: {e}"
-            if gps.get("error") != msg: log("gpsd: " + msg)
+            if gps.get("error") != msg: log("gpsd: " + msg); record("warn", "gpsd", "gpsd connection problem", msg)
             gps["error"] = msg
         time.sleep(3)
 
@@ -524,6 +534,17 @@ def gps_snapshot():
 # ---- demo data ----
 def demo_offset(t): return 2.2e-6 * math.sin(t / 40) + 1.5e-6 * math.sin(t / 7200) + random.gauss(0, 4e-7)
 def demo_freq(t): return -4.213 + 0.01 * math.sin(t / 40) + 0.05 * math.sin(t / 9000)
+
+def seed_demo_events(ev, now=None):
+    """A few believable events so the Events panel is not empty in demo mode."""
+    now = now or time.time()
+    for ago_s, level, kind, title, detail in [
+        (5 * 3600 + 40, "error", "sync", "Time sync lost", "no time source is selected\nSince 09:12:08 UTC.\n\n· Reference: none (stratum 0), leap status: Not synchronised\n· 1 of 4 source(s) answering\n• GPS: unreachable, stratum 0, reach 0, never replied\n• time.cloudflare.com: combined, stratum 3, reach 377, last reply 12s ago, offset +1.20 ms"),
+        (5 * 3600 - 20, "ok", "sync", "Time sync restored", "Reference GPS, offset +120 ns.\nResolved after 1m 0s."),
+        (3 * 3600, "error", "falseticker", "Falseticker: time.google.com (216.239.35.0)", "chrony excluded it from time selection: its offset (+212.40 ms) disagrees with the other sources.\nSince 11:03:51 UTC.\n\n· time.google.com (216.239.35.0): falseticker, stratum 1, reach 377, last reply 9s ago, offset +212.40 ms\n· Agreeing sources: GPS +80 ns"),
+        (3 * 3600 - 600, "ok", "falseticker", "Source agrees again: time.google.com (216.239.35.0)", "Resolved after 10m 0s."),
+        (3600, "warn", "telegram", "Telegram delivery failing", "cannot reach Telegram: [Errno -3] Temporary failure in name resolution\nWill keep retrying.\nMessage: 🔴 ntp-1 · Time sync lost")]:
+        ev.add(level, kind, title, detail, t=now - ago_s)
 
 def seed_demo_history(h, now=None):
     now = now or time.time()
@@ -568,10 +589,12 @@ def demo():
 def set_error(msg):
     """Record a backend error (keeps the time it started) and log it once per distinct message."""
     with lock:
-        if state.get("error") != msg: log("ERROR: " + msg)
+        if state.get("error") != msg:
+            log("ERROR: " + msg); record("error", "chrony", "Cannot read chrony status", msg)
         if not state.get("error"): state["error_since"] = time.time()
         state["error"] = msg
 
+_seen_warns = set()
 def poll_once():
     if CHRONYC_MISSING:
         return set_error("chronyc not found on PATH. Install chrony, or set DEMO=1 to preview the UI with fake data.")
@@ -580,8 +603,14 @@ def poll_once():
     except Exception as e:
         return set_error(str(e) or e.__class__.__name__)
     with lock:
-        if state.get("error"): log(f"recovered after {time.time() - state['error_since']:.0f}s")
+        if state.get("error"):
+            took = time.time() - state["error_since"]; log(f"recovered after {took:.0f}s")
+            record("ok", "chrony", "chrony status readable again", f"Unreadable for {alerts.fmt_dur(took)}.")
         state.update(chrony=ch, gps=g, updated=time.time(), error=None, error_since=None)
+        global _seen_warns
+        now_warns = set(ch.get("warnings") or [])
+        for w in sorted(now_warns - _seen_warns)[:3]: record("warn", "chrony", "chrony output could not be fully read", w)   # once per distinct warning
+        _seen_warns = now_warns
         tr = ch["tracking"]
         HISTORY.add(time.time(), tr["offset"] * 1e6, tr["freq_ppm"])
 
@@ -654,12 +683,18 @@ class H(BaseHTTPRequestHandler):
             ch = decorate_chrony(snap.get("chrony") or {})
             if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD)}).encode()
+            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active())}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
             if r not in HIST_RANGES: return self.send(400, json.dumps({"error": "range must be one of: " + ", ".join(HIST_RANGES)}).encode(), "application/json")
             return self.send(200, json.dumps(HISTORY.query(HIST_RANGES[r])).encode(), "application/json")
+        if p == "/api/events":
+            q = parse_qs(urlparse(self.path).query)
+            try: limit = max(1, min(int(q.get("limit", ["200"])[0]), 1000))
+            except ValueError: limit = 200
+            levels = {x for x in q.get("level", [""])[0].split(",") if x in events.LEVELS}
+            return self.send(200, json.dumps({"rev": EVENTS.rev, "events": EVENTS.query(limit, levels), "active": ALERTS.active()}).encode(), "application/json")
         if p == "/healthz": return self.send(200, b"ok", "text/plain")
         if p in ASSETS:   # fixed whitelist, so no path from the request ever reaches the filesystem
             name, ctype = ASSETS[p]
@@ -675,7 +710,7 @@ def _terminate(*_): raise SystemExit(0)   # lets `finally` below save history on
 
 if __name__ == "__main__":
     loaded = HISTORY.load()
-    if DEMO: seed_demo_history(HISTORY)
+    if DEMO: seed_demo_history(HISTORY); seed_demo_events(EVENTS)
     elif HISTORY.path: print(f"history: loaded {loaded} samples from {HISTORY.path}", flush=True)
     threading.Thread(target=poller, daemon=True).start()
     if not DEMO and GPS_ENABLED: threading.Thread(target=gps_loop, daemon=True).start()
