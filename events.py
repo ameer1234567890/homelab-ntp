@@ -26,13 +26,15 @@ class EventLog:
         self.rev = max((e["id"] for e in self.items), default=0)
         if len(lines) > self.size: self._rewrite()
 
-    def _rewrite(self):
+    def _rewrite(self, strict=False):
         try:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 for e in self.items: fh.write(json.dumps(e, ensure_ascii=False) + "\n")
             os.replace(tmp, self.path); self._since_compact = 0
-        except OSError as e: self.log(f"events: cannot rewrite {self.path}: {e}")
+        except OSError as e:
+            self.log(f"events: cannot rewrite {self.path}: {e}")
+            if strict: raise
 
     def add(self, level, kind, title, detail="", t=None):
         """Record one event and return it. Never raises."""
@@ -50,6 +52,18 @@ class EventLog:
                     if self._since_compact >= self.size: self._rewrite()
                 except OSError as ex: self.log(f"events: cannot write {self.path}: {ex}")
             return dict(e)
+
+    def clear(self):
+        """Remove every event, in memory and on disk; returns how many there were. Ids keep counting up (so a client that last saw
+        an older `rev` notices the change). Raises OSError if the file cannot be emptied, rather than pretending it worked."""
+        with self.lock:
+            n, old = len(self.items), self.items
+            self.items = []
+            if self.path:
+                try: self._rewrite(strict=True)
+                except OSError: self.items = old; raise            # nothing changed: it would all come back after a restart anyway
+            self.rev += 1
+            return n
 
     def query(self, limit=None, levels=None):
         """Newest first."""

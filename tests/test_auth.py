@@ -9,7 +9,7 @@ import app
 
 PW = "s3cret pässword/ü"
 ROUTES = {"/api/clients/name": {"host": "10.0.0.1", "name": "x"}, "/api/clients/delete": {"host": "10.0.0.1"}, "/api/clients/clear": {},
-          "/api/alerts/test": {}, "/api/sources/name": {"key": "a", "name": "b"}}
+          "/api/alerts/test": {}, "/api/sources/name": {"key": "a", "name": "b"}, "/api/events/clear": {}}
 
 
 class Auth(unittest.TestCase):

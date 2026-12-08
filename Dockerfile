@@ -4,6 +4,11 @@ WORKDIR /app
 COPY app.py supervisor.py alerts.py events.py served.py sourcenames.py ./
 COPY static ./static
 COPY config/chrony.conf /etc/chrony/chrony.conf
+# Set by the release workflow (see README, "Version"); plain local builds show "dev".
+ARG APP_VERSION=dev
+ARG GIT_SHA=
+ARG GIT_REPO=
+ENV APP_VERSION=$APP_VERSION GIT_SHA=$GIT_SHA GIT_REPO=$GIT_REPO
 ENV PORT=8080 GPS_DEVICE=/dev/ttyACM0
 EXPOSE 5433/tcp 123/udp
 HEALTHCHECK --interval=30s --timeout=4s --start-period=15s \

@@ -97,6 +97,7 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
 .evact{border:1px solid var(--bad);background:color-mix(in srgb,var(--bad) 10%,var(--card));border-radius:10px;padding:2px 12px;margin-bottom:10px}
 .evact .evh{padding:8px 0}.evact .evh+.evh{border-top:1px solid var(--line)}.evact .evd{grid-column:2/4;color:var(--mute);font-size:12px}
 .evbad{color:var(--bad)}
+footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}footer#foot a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}footer#foot a:hover{color:var(--ink)}
 .pager{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--mute)}
 .pager .pgc{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pager button,.pager select{font:inherit;font-size:12px;color:var(--ink);background:var(--chip);border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
@@ -164,10 +165,12 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
       <span class="pgc"><label>Rows per page <select id="cps"><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
         <button id="cprev" type="button">‹ Prev</button><span id="cpnum"></span><button id="cnext" type="button">Next ›</button></span></div>
     <div class="cmsg" id="cmsg" role="status" aria-live="polite"></div></div>
-  <div class="card c12" id="evCard"><div class="lbl"><span>Events <span id="evn"></span></span><span class="cact"><label><input type="checkbox" id="evProb"> Problems only</label></span></div>
+  <div class="card c12" id="evCard"><div class="lbl"><span>Events <span id="evn"></span></span><span class="cact"><label id="evProbLbl"><input type="checkbox" id="evProb"> Problems only</label> <button class="edit" id="evClr" hidden>Clear…</button><span class="ned" id="evConf" hidden></span></span></div>
     <div id="evAct"></div><ul class="evl" id="evl"></ul><div class="empty" id="evEmpty" hidden>Nothing has gone wrong yet.</div>
+    <div class="cmsg" id="evMsg" role="status" aria-live="polite"></div>
     <div class="pager" id="evMore" hidden><span id="evInfo"></span><button type="button" id="evAll">Show all</button></div></div>
 </div>
+<footer id="foot" hidden>homelab-ntp <span id="ver"></span></footer>
 </div>
 
 <dialog id="pwDlg" aria-labelledby="pwT"><form id="pwForm"><h2 id="pwT">Password required</h2><p id="pwMsg">Enter the password to make changes.</p>
@@ -200,10 +203,10 @@ function render(d){
   const c=d.chrony||{},t=c.tracking,g=d.gps||{};
   $('demo').hidden=!d.demo;
   renderAlerts(d.alerts);
-  status=d;applyStatus();syncEvents(d);
+  status=d;applyStatus();syncEvents(d);renderVersion(d.version);
   {const h=d.history||{},n=$('histNote');   // where history is kept, only mentioned when it will not survive
    if(h.persist===false&&!d.demo){n.hidden=false;n.className='cmsg';n.textContent='History is kept in memory only (HISTORY_PERSIST=0): it is lost when the app restarts.'}
-   else if(h.persist&&h.durable===false){n.hidden=false;n.className='cmsg bad';n.textContent='⚠ History is saved inside the container and will be lost if the container is recreated. Mount a volume at '+(h.dir||'/var/lib/chrony')+' (see README).'}
+   else if(h.persist&&h.durable===false){n.hidden=false;n.className='cmsg bad';n.textContent='⚠ History and request counts are saved inside the container and will be lost if the container is recreated. Mount a volume at '+(h.dir||'/var/lib/chrony')+' (see README).'}
    else n.hidden=true}
   const w=(c.warnings||[]);$('warn').hidden=!w.length;$('warn').textContent=w.length?'⚠ '+w.slice(0,3).join(' · ')+(w.length>3?` (+${w.length-3} more)`:''):'';
   if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
@@ -330,6 +333,7 @@ function syncEvents(d){
   const n=d.problems||0;$('evn').innerHTML=n?`<span class="evbad">· ${n} active</span>`:'';}
 function renderEvents(){
   if(!evData)return;
+  if($('evConf').hidden)$('evClr').hidden=!(evData.events||[]).length;
   const prob=$('evProb').checked,now=Date.now()/1000;
   const key=[evRev,prob,evAll,Math.floor(now/30),(evData.active||[]).length].join('|');if(key===evKey)return;evKey=key;   // don't rebuild (and collapse/deselect) on every poll
   const act=evData.active||[];
@@ -339,6 +343,19 @@ function renderEvents(){
     return `<li class="ev ${esc(e.level)}"><details data-id="${e.id}"${evOpen.has(e.id)?' open':''}><summary><span class="dot"></span><span class="tt">${esc(e.title)}</span><span class="tm" title="${esc(when(e.t))}">${esc(rel(now-e.t))}</span>${first?`<span class="sub">${esc(first)}</span>`:''}</summary>${e.detail?`<pre>${esc(when(e.t)+'\n'+e.detail)}</pre>`:''}</details></li>`}).join('');
   $('evEmpty').hidden=all.length>0;$('evEmpty').textContent=prob&&(evData.events||[]).length?'No problems recorded.':'Nothing has gone wrong yet.';
   $('evMore').hidden=all.length<=30;$('evInfo').textContent=`Showing ${shown.length} of ${all.length}`;$('evAll').textContent=evAll?'Show fewer':'Show all';}
+let evMsgTimer;function evMsg(t,bad){const m=$('evMsg');m.textContent=t;m.className='cmsg'+(bad?' bad':'');clearTimeout(evMsgTimer);evMsgTimer=setTimeout(()=>{m.textContent=''},12000)}
+$('evClr').onclick=()=>{                       // inline confirmation (no browser dialogs); the password, if one is set, is asked for by post()
+  const n=((evData&&evData.events)||[]).length;$('evClr').hidden=true;$('evProbLbl').hidden=true;$('evConf').hidden=false;
+  $('evConf').innerHTML=`<span>Delete ${n==1?'the 1 event':'all '+n+' events'}? <span class="cip">Active problems stay listed.</span></span><button class="danger">Clear log</button><button>Cancel</button>`;
+  const [ok,cx]=$('evConf').querySelectorAll('button');cx.focus();
+  const done=()=>{$('evConf').hidden=true;$('evConf').innerHTML='';$('evProbLbl').hidden=false;evKey='';renderEvents()};
+  ok.onclick=async()=>{ok.disabled=true;
+    try{const x=await post('/api/events/clear',{});
+      if(x){if(x.r.ok){evOpen.clear();evMsg(`Cleared ${x.d.cleared} event${x.d.cleared==1?'':'s'}.`);await loadEvents()}else evMsg('Could not clear the log: '+(x.d.error||('HTTP '+x.r.status)),true)}}
+    catch(e){evMsg('Could not clear the log: '+e,true)}
+    done()};
+  cx.onclick=done;$('evConf').onkeydown=e=>{if(e.key==='Escape')done()};
+};
 $('evProb').onchange=()=>{evKey='';renderEvents()};$('evAll').onclick=()=>{evAll=!evAll;evKey='';renderEvents()};
 $('evl').addEventListener('toggle',e=>{const id=+e.target.dataset.id;if(!id)return;e.target.open?evOpen.add(id):evOpen.delete(id)},true);
 // ---- NTP requests served: 1h / 24h / 7d / 30d / Forever, counted by the server and kept across restarts ----
@@ -352,6 +369,16 @@ function renderServed(d,s){
   const since=sv.since,now=Date.now()/1000,date=since?new Date(since*1000).toLocaleDateString([],{day:'numeric',month:'short',year:'numeric'}):'';
   $('svNote').textContent=svRange==='forever'?(since?'counted since '+date:''):(since&&since>now-SV_SPAN[svRange]+3600?'counted since '+date+' (not yet a full interval)':SV_NAME[svRange]);}
 $('svSel').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;svRange=b.dataset.r;try{localStorage.setItem('servedRange',svRange)}catch(e){}if(status)render(status)});
+// ---- footer: version from the build (git tag), linked to its release / commit on GitHub when the build says where it came from ----
+function renderVersion(v){
+  const f=$('foot'),el=$('ver');if(!v||!v.version){f.hidden=true;return}
+  const dev=v.version==='dev'||v.version.startsWith('dev-'),base=v.repo?`https://github.com/${v.repo}`:'';
+  const href=!base?'':!dev?`${base}/releases/tag/${encodeURIComponent(v.version)}`:v.commit?`${base}/commit/${v.commit}`:'';
+  const txt=v.version+(v.commit&&!v.version.includes(v.commit)?` (${v.commit})`:'');
+  if(href){let a=el.firstChild;if(!a||a.tagName!=='A'){el.textContent='';a=document.createElement('a');a.target='_blank';a.rel='noopener noreferrer';el.appendChild(a)}
+    if(a.textContent!==txt)a.textContent=txt;if(a.href!==href)a.href=href}
+  else if(el.textContent!==txt||el.firstChild&&el.firstChild.tagName==='A')el.textContent=txt;
+  f.hidden=false}
 function startSrcEdit(key,cell,cur,label){
   editing='src:'+key;
   cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(label)}" value="${esc(cur)}" aria-label="Source name"><button>Save</button><button>Cancel</button></div>`;

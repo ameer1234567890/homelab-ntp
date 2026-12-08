@@ -21,6 +21,8 @@ It bundles three things, supervised by one tiny init script:
 - **Time sources table** with friendly source names (Cloudflare, Google, NTP Pool… with the IP address in a tooltip, and your own names), chrony's selection state (selected, combined, excluded, falseticker...), plus per-source frequency, standard deviation and sample count, and a summary of how many sources are online, offline or still unresolved
 - **Clients table** with request/drop counts, **editable client names** shown instead of IP addresses, and the ability to **delete one client or all of them** together with their saved data; with more than 10 clients it **paginates** (10, 25, 50 or 100 rows per page, remembered in your browser)
 - **Light on resources:** the page stops polling while its browser tab is hidden and refreshes immediately when you switch back (the server keeps recording history either way)
+- **Version in the footer**, taken from the git tag the image was built from (links to that release on GitHub)
+- **NTP requests served** shown for the last 1 hour, 24 hours, 7 days, 30 days or Forever (your choice is remembered), counted persistently so the numbers survive chrony, container restarts and recreations
 - **Events panel** listing every problem and recovery (sync lost, GPS, falseticker, chrony or gpsd errors, Telegram delivery failures) with full diagnostic details, kept across restarts
 - **Telegram alerts** when time sync is lost, the GPS fix is lost, or chrony flags a source as a falseticker, with recovery messages, flap protection and retry when the internet is down (see below)
 - **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
@@ -69,15 +71,25 @@ docker logs -f homelab-ntp
 
 What "delete" can and cannot do: chronyd keeps its client log in memory and can only reset it for all clients at once, never for a single address. So deleting one client hides it and its counters in the dashboard (the dashboard remembers the client's counters at that moment and subtracts them), but chrony itself still holds that client's entry until you use **Delete all…**, restart chronyd, or the entry ages out of chrony's log. If chrony restarts or its counters are reset, the dashboard notices and forgets the bookkeeping on its own. **Delete all…** needs chrony 3.4 or newer; on older versions, or if chronyc is denied, it still clears everything in the dashboard and says that chrony's own log was not reset. If the changes can't be saved to disk (full or read-only volume), nothing is changed and you see an error.
 
-**Password for changes.** Set `EDIT_PASSWORD` and every change made from the dashboard needs it: renaming or deleting a client (and **Delete all…**), renaming a time source, and the Telegram test message. The dashboard asks when you first make a change and remembers the password for that browser tab only (cleared when the tab closes); a wrong password asks again. It is enforced by the server on each request, not just hidden in the page, so `curl` is blocked too. After 5 wrong passwords within a minute, changes are locked for the rest of that minute, even with the right password. Viewing the dashboard never needs a password. The dashboard speaks plain HTTP, so the password crosses your network unencrypted: put it behind an HTTPS reverse proxy (and see `ALLOWED_ORIGINS`) if that matters. It is a guard against accidental or casual changes, not a full login system.
+**Password for changes.** Set `EDIT_PASSWORD` and every change made from the dashboard needs it: renaming or deleting a client (and **Delete all…**), renaming a time source, clearing the event log, and the Telegram test message. The dashboard asks when you first make a change and remembers the password for that browser tab only (cleared when the tab closes); a wrong password asks again. It is enforced by the server on each request, not just hidden in the page, so `curl` is blocked too. After 5 wrong passwords within a minute, changes are locked for the rest of that minute, even with the right password. Viewing the dashboard never needs a password. The dashboard speaks plain HTTP, so the password crosses your network unencrypted: put it behind an HTTPS reverse proxy (and see `ALLOWED_ORIGINS`) if that matters. It is a guard against accidental or casual changes, not a full login system.
 
 **Naming clients.** Click the ✏️ next to any client, type a name, and press Enter (Esc cancels). Saving an empty name removes it. Names are keyed by IP address and stored in `client-names.json` inside the `./chrony-state` volume, so they survive restarts and rebuilds. Clients are shown by IP (not reverse-DNS) so a name always stays attached to the same device.
 
 **Reading the GPS card.** The *Receiver* row shows what gpsd detected (hover for the full chip and firmware strings). The legend shows `used/seen` satellites per constellation; if only GPS-family satellites are reported, a note says so (see Troubleshooting). In the bar chart, faded bars are satellites seen but not used in the fix; hover a bar for its constellation, number and signal strength. **Reading the sky view.** Filled markers are satellites used in the fix, outlines are seen but unused, and marker size follows signal strength. Rings mark 0° (horizon), 30° and 60° elevation. A clear sky view in all directions, with satellites spread around the plot, gives a better fix than a cluster on one side. Satellites for which the receiver reports no valid position stay in the table but are left off the plot. Constellation names come from gpsd's `gnssid`; for receivers that don't report it, they are inferred from the satellite number.
 
+## NTP requests served
+
+The *NTP requests served* card has an interval selector: **1h, 24h, 7d, 30d or Forever**. Next to the request count it shows the dropped requests and NTS-KE connections for the same interval, and the interval you pick is remembered in your browser. When counting started less than one interval ago (a fresh install, say), the card says "counted since <date>" so a 30-day figure is not mistaken for a full month.
+
+chrony's own counter (`chronyc serverstats`) starts again from zero every time chronyd restarts, so the dashboard does not display it directly. Instead it records how much the counter grew between polls and adds that up, per minute, in `ntp-served.jsonl` in the data directory. Because only the growth is stored, it also copes with chronyd restarting while the dashboard keeps running (the counter drops, and the new value counts as new requests). Per-minute counts are kept for 30 days, so the 1 h, 24 h, 7 d and 30 d figures are exact to the minute; minutes older than that are folded into a running total that **Forever** shows, so it never loses anything and the file stays a few MB at most. The file is written every 30 seconds and when the container stops, and is rewritten compactly every few hours (and at startup) through a temporary file, so a crash cannot corrupt it. It lives in the same volume as the offset history, so **keep `./chrony-state` mounted** and the counts survive restarts, upgrades and recreations.
+
+Things to know: counting starts when you first run this version (earlier traffic is unknown); requests that arrive while the container is stopped are never seen; if the container is killed abruptly, up to 30 seconds of counts can be lost; and if chronyd restarts and, in the few seconds before its first poll, already served more requests than the previous counter reading, a few requests can go uncounted.
+
 ## Events and error details
 
 Whenever something goes wrong or recovers, the dashboard records an **event**: time sync lost or restored, GPS fix lost, a source flagged as a falseticker, chrony or gpsd becoming unreadable, chrony output that could not be parsed, and Telegram messages that could not be delivered. The **Events** panel at the bottom of the page shows them newest first; click an event to expand its details, tick *Problems only* to hide recoveries, and problems that are still ongoing are pinned in red above the list. Events are saved in `events.jsonl` in the data directory, so they survive restarts; the last `EVENT_LOG_SIZE` (default 500) are kept. They are recorded even if Telegram is not set up.
+
+**Clearing the log.** The **Clear…** button in the Events header (it appears when there is something to clear) deletes every event after an inline confirmation, in memory and in `events.jsonl`. If `EDIT_PASSWORD` is set, it asks for the password first, like the other changes. Clearing does not hide problems that are still ongoing (they stay pinned in red until they resolve), and it records one new entry, "Event log cleared", with how many events were removed, so a cleared log is never silent. If the file cannot be emptied (read-only volume, say), you get an error and nothing is removed.
 
 Each problem notification (Telegram and the Events panel) includes what you need to diagnose it, not just a one-line reason:
 
@@ -132,15 +144,15 @@ Set these under `environment:` in `docker-compose.yml`.
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` (image) / `5433` (compose) | Dashboard listen port. Keep the `ports:` mapping and this value in sync; the health check follows it |
-| `EDIT_PASSWORD` | none | If set, the dashboard asks for this password before it renames or deletes clients (including **Delete all…**), renames time sources, or sends the Telegram test message. Viewing stays open. `EDIT_PASSWORD_FILE` reads it from a file instead (Docker secret) |
+| `EDIT_PASSWORD` | none | If set, the dashboard asks for this password before it renames or deletes clients (including **Delete all…**), renames time sources, clears the event log, or sends the Telegram test message. Viewing stays open. `EDIT_PASSWORD_FILE` reads it from a file instead (Docker secret) |
 | `GPS_ENABLED` | `1` | Set to `0` (or `false`/`no`/`off`) to disable GPS altogether: no gpsd, no GPS refclock in chrony, no GPS panels in the UI, no GPS alerts |
 | `GPS_DEVICE` | `/dev/ttyACM0` | Serial device for gpsd. If missing, the container starts without GPS |
 | `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |
 | `GPSD_LISTEN_ALL` | off | Set to `1` to expose gpsd on `:2947` to other machines (otherwise localhost only) |
 | `POLL_SECONDS` | `2` | How often the backend polls chrony and gpsd |
-| `DATA_DIR` | `/var/lib/chrony` | Where `client-names.json`, `client-baselines.json` (bookkeeping for deleted clients), `source-names.json` (your custom source names) and `history.jsonl` are stored |
+| `DATA_DIR` | `/var/lib/chrony` | Where `ntp-served.jsonl` (request counts), `client-names.json`, `client-baselines.json` (bookkeeping for deleted clients), `source-names.json` (your custom source names) and `history.jsonl` are stored |
 | `HISTORY_INTERVAL` | `10` | Seconds per stored history sample (polls within an interval are averaged) |
-| `HISTORY_PERSIST` | on | Set to `0` to keep history in memory only (nothing written to disk) |
+| `HISTORY_PERSIST` | on | Set to `0` to keep history (the offset chart and the request counts) in memory only, nothing written to disk |
 | `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
 | `ALLOWED_ORIGINS` | none | Comma-separated extra origins allowed to rename clients from a browser, e.g. `https://ntp.example.lan`. Only needed behind a reverse proxy that rewrites the `Host` header |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | unset | Enable Telegram alerts. Either can instead be given as `..._FILE` pointing at a file (Docker secrets) |
@@ -183,6 +195,7 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 | `POST /api/clients/name` | Body `{"host": "192.168.1.20", "name": "Living room TV"}`; empty name deletes. Must be sent as `Content-Type: application/json`; browser requests must come from the dashboard's own origin (see Security notes) |
 | `POST /api/sources/name` | Body `{"key": "time.google.com", "name": "Big G"}`; empty name removes it. Use the `key` field of a source from `/api/status`. Same origin rules as above |
 | `POST /api/clients/delete` | Body `{"host": "192.168.1.20"}`; removes the client's name and hides it until it sends new requests. Same `Content-Type` and origin rules as above. Returns `{names, hidden, removed_name}` |
+| `POST /api/events/clear` | Body `{}`; deletes the whole event log and records one "Event log cleared" entry. Returns `{cleared, rev}`. Same origin and password rules as the other changes |
 | `POST /api/alerts/test` | Body `{}`; sends a test message to Telegram. Returns `{ok, error}`. Same origin rules as above, and limited to one per 5 s |
 | `POST /api/clients/clear` | Body `{}`; deletes all clients and names and tries `chronyc clients -r`. Returns `{names, cleared, removed_names, chrony_reset, chrony_error}` |
 | `GET /healthz` | Returns `ok` (used by the Docker health check) |
@@ -270,6 +283,17 @@ docker exec homelab-ntp nslookup time.cloudflare.com
 - gpsd is bound to localhost unless you set `GPSD_LISTEN_ALL=1`.
 - The Telegram bot token is read from the environment or a file, is never sent to the browser or returned by the API, and is masked if it ever appears in an error message or log. Anyone who can reach the dashboard can trigger a test message (at most one per 5 seconds), but cannot read or change the token.
 
+## Version
+
+The footer shows which version is running, for example `v1.4.0`. It comes from the git tag: the release workflow (`.github/workflows/build.yml`, which runs when you push a tag) hands the tag, the commit and the repository name to the image as the build arguments `APP_VERSION`, `GIT_SHA` and `GIT_REPO`, and the Dockerfile turns them into environment variables of the same names. The footer links to that release's page on GitHub; the version is also in `/api/status` (`version`) and on the first line of `docker logs homelab-ntp`.
+
+- **Tag builds** show the tag exactly as you pushed it (`v1.4.0` stays `v1.4.0`), with the short commit next to it.
+- **Manual workflow runs** (the *Run workflow* button) are not tagged, so they show `dev-<short commit>`, linked to that commit.
+- **Local builds** (`docker build .` with no build arguments) show `dev`, with no link. To fake a release locally: `docker build --build-arg APP_VERSION=v1.4.0 --build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg GIT_REPO=you/homelab-ntp -t homelab-ntp .`
+- The values are checked before they reach the page (letters, digits and `. _ + -` only, at most 64 characters); anything else falls back to `dev`.
+- The same tag also becomes the image's OCI labels (`docker inspect`), via the workflow's `labels:` setting.
+- Remember that the workflow's image tags use semver, so push tags like `v1.4.0` or `1.4.0`.
+
 ## Development
 
 Run the UI with fake data, no chrony, gpsd or GPS needed:
@@ -291,6 +315,7 @@ app.py           backend + JSON API
 supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
 alerts.py        Telegram alerts: conditions, diagnostic details, debounce state machine, delivery
 events.py        Persistent event log behind the Events panel
+served.py        Persistent NTP request counts behind the 1h/24h/7d/30d/Forever selector
 sourcenames.py   friendly source names: provider catalog, name matching, display rules
 static/index.html  the whole UI (HTML, CSS, JS in one file)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon

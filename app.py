@@ -12,6 +12,14 @@ POLL = float(os.environ.get("POLL_SECONDS", 2))
 # extra browser origins allowed to POST, e.g. "https://ntp.example.lan" (needed behind a reverse proxy that rewrites Host)
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
 DEMO = os.environ.get("DEMO") == "1"   # fake data ONLY when explicitly requested
+def _clean(name, pattern, limit):
+    """An environment value that must match `pattern` and fit in `limit` characters (it ends up on the page and in links);
+    empty if not. Never truncated: half a tag would be a wrong version."""
+    v = os.environ.get(name, "").strip()
+    return v if len(v) <= limit and re.fullmatch(pattern, v) else ""
+VERSION = {"version": _clean("APP_VERSION", r"[A-Za-z0-9][A-Za-z0-9._+-]*", 64) or "dev",       # the git tag, or dev-<commit>, from the build
+           "commit": _clean("GIT_SHA", r"[0-9a-fA-F]{7,40}", 40).lower()[:7],
+           "repo": _clean("GIT_REPO", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", 100)}                  # owner/name, for the footer's links
 GPS_ENABLED = os.environ.get("GPS_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")   # off: no gpsd, no GPS panels, no GPS alerts
 CHRONYC_MISSING = not DEMO and not shutil.which("chronyc")
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -698,7 +706,7 @@ class H(BaseHTTPRequestHandler):
                 return 403, "origin not allowed"
         return None
 
-    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear", "/api/alerts/test", "/api/sources/name")
+    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear", "/api/alerts/test", "/api/sources/name", "/api/events/clear")
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -720,6 +728,10 @@ class H(BaseHTTPRequestHandler):
                 if time.time() - _last_test[0] < 5: return self.send(429, json.dumps({"error": "wait a few seconds between tests"}).encode(), "application/json")
                 _last_test[0] = time.time()
                 out = TELEGRAM.send_test(f"✅ <b>{alerts.html.escape(ALERT_NAME)}</b> · test alert\nTelegram alerts are working.")
+            elif path == "/api/events/clear":
+                n = EVENTS.clear(); log(f"event log cleared ({n} events)")
+                record("info", "events", "Event log cleared", f"{n} event{'' if n == 1 else 's'} removed from the Events panel.")   # leaves a trace of who-knows-the-password's action
+                out = {"cleared": n, "rev": EVENTS.rev}
             else: out = forget_all()
             self.send(200, json.dumps(out).encode(), "application/json")
         except (ValueError, KeyError, TypeError) as e:
@@ -740,7 +752,7 @@ class H(BaseHTTPRequestHandler):
             ch = decorate_chrony(snap.get("chrony") or {})
             if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows()}).encode()
+            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
@@ -779,6 +791,7 @@ if __name__ == "__main__":
     if not DEMO and GPS_ENABLED: threading.Thread(target=gps_loop, daemon=True).start()
     if CHRONYC_MISSING:
         print("ERROR: chronyc not found on PATH; the dashboard will show an error instead of data. Set DEMO=1 for fake data.", file=sys.stderr, flush=True)
+    print(f"homelab-ntp {VERSION['version']}" + (f" ({VERSION['commit']})" if VERSION["commit"] else ""), flush=True)
     if not DEMO and not CHRONYC_MISSING:
         state["chrony_version"] = chrony_version()
         print(f"using {state['chrony_version'] or 'chronyc (unknown version)'}", flush=True)

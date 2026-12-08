@@ -138,7 +138,9 @@ class Storage(unittest.TestCase):
           "30 22 8:1 /home/me/chrony-state /var/lib/chrony rw - ext4 /dev/sda1 rw\n"
           "31 22 8:1 /x /data/with\\040space rw - ext4 /dev/sda1 rw\n")
     def mi(self): 
-        p = os.path.join(tempfile.mkdtemp(), "mountinfo"); open(p, "w").write(self.MI); return p
+        p = os.path.join(tempfile.mkdtemp(), "mountinfo")
+        with open(p, "w") as f: f.write(self.MI)
+        return p
     def test_mounted_volume_is_durable(self):
         st = app.storage_status("/var/lib/chrony", True, in_container=True, mountinfo=self.mi())
         self.assertEqual((st["persist"], st["durable"]), (True, True))

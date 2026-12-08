@@ -40,6 +40,55 @@ SRC = lambda **k: {**dict(mode="^", state="+", name="1.2.3.4", display="time.exa
 TRK = dict(refid="GPS", ref_display="GPS", stratum=1, leap="Normal", last_offset=1e-6, rms=2e-6, root_delay=1e-3, root_disp=2e-3, offset=1e-6)
 
 
+class Clear(unittest.TestCase):
+    def test_clear_empties_memory_and_disk_and_keeps_counting_ids(self):
+        path = os.path.join(tempfile.mkdtemp(), "e.jsonl"); ev = events.EventLog(path, size=50)
+        for i in range(4): ev.add("error", "x", f"e{i}")
+        rev = ev.rev; self.assertEqual(ev.clear(), 4)
+        self.assertEqual(ev.query(), []); self.assertGreater(ev.rev, rev)                    # rev moves, so open dashboards reload
+        with open(path) as f: self.assertEqual(f.read(), "")
+        self.assertEqual(ev.add("info", "x", "after")["id"], ev.rev); self.assertEqual(events.EventLog(path, size=50).query()[0]["title"], "after")
+        self.assertEqual(len(events.EventLog(path, size=50).query()), 1)                      # and nothing old comes back after a restart
+    def test_clear_when_already_empty(self): self.assertEqual(events.EventLog(None).clear(), 0)
+    def test_clear_that_cannot_reach_the_disk_fails_loudly_and_changes_nothing(self):
+        path = os.path.join(tempfile.mkdtemp(), "e.jsonl"); ev = events.EventLog(path, size=50, log=lambda *a: None); ev.add("error", "x", "keep me"); rev = ev.rev
+        with mock.patch("os.replace", side_effect=OSError("read-only file system")):
+            with self.assertRaises(OSError): ev.clear()
+        self.assertEqual([e["title"] for e in ev.query()], ["keep me"]); self.assertEqual(ev.rev, rev)
+
+
+class ClearEndpoint(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), app.H); cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+    @classmethod
+    def tearDownClass(cls): cls.srv.shutdown(); cls.srv.server_close()
+    def setUp(self):
+        mock.patch.object(app, "log").start(); self.ev = events.EventLog(None); mock.patch.object(app, "EVENTS", self.ev).start(); app._auth_fails.clear()
+        for t in ("a", "b", "c"): self.ev.add("error", "sync", t)
+    def tearDown(self): mock.patch.stopall(); app._auth_fails.clear()
+    def post(self, pw=None):
+        from urllib.parse import quote
+        h = {"Content-Type": "application/json"}
+        if pw is not None: h["X-Edit-Password"] = quote(pw)
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5); c.request("POST", "/api/events/clear", body="{}", headers=h)
+        r = c.getresponse(); d = json.loads(r.read()); c.close(); return r.status, d
+    def test_clears_and_leaves_a_trace(self):
+        st, d = self.post(); self.assertEqual((st, d["cleared"]), (200, 3))
+        left = self.ev.query(); self.assertEqual([(e["level"], e["title"]) for e in left], [("info", "Event log cleared")]); self.assertIn("3 events removed", left[0]["detail"])
+    def test_needs_the_password_when_one_is_set_and_changes_nothing_without_it(self):
+        with mock.patch.object(app, "EDIT_PASSWORD", "pw"):
+            self.assertEqual(self.post()[0], 401); self.assertEqual(self.post("wrong")[0], 401); self.assertEqual(len(self.ev.query()), 3)
+            st, d = self.post("pw"); self.assertEqual((st, d["cleared"]), (200, 3))
+    def test_disk_failure_is_a_500_not_a_silent_success(self):
+        with mock.patch.object(self.ev, "clear", side_effect=OSError("disk full")):
+            st, d = self.post(); self.assertEqual(st, 500); self.assertIn("could not save", d["error"])
+    def test_other_methods_and_csrf(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5); c.request("POST", "/api/events/clear", body="{}", headers={"Content-Type": "text/plain"})
+        self.assertEqual(c.getresponse().status, 415); self.assertEqual(len(self.ev.query()), 3)
+
+
 class Describe(unittest.TestCase):
     def test_sync_lists_reference_and_every_source(self):
         snap = dict(chrony=dict(tracking={**TRK, "leap": "Not synchronised"}, sources=[SRC(), SRC(state="?", reach="0", lastrx=None, name="9.9.9.9", display="gone", ip="9.9.9.9")]))
