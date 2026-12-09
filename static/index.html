@@ -59,6 +59,8 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .seg button:focus-visible{outline:2px solid var(--acc)}
 .tip{position:absolute;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.22);padding:8px 11px;font-size:12px;white-space:nowrap;z-index:5}
 .tip .tt{font-weight:600;margin-bottom:4px}.tip .tr{display:flex;justify-content:space-between;gap:16px;font-variant-numeric:tabular-nums}
+.tip .mk{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--mute)}.tip .mk.error{background:var(--bad)}.tip .mk.warn{background:var(--warn)}.tip .mk.ok{background:var(--ok)}
+.tip .ev1{white-space:normal;max-width:260px;margin-top:5px}.tip .ev1:first-of-type{margin-top:0}.tip .ev1 b{font-weight:600}
 .tip .tr span,.tip .foot{color:var(--mute)}.tip .foot{margin-top:4px;font-size:11px}
 .sats{display:flex;align-items:flex-end;gap:4px;height:90px;margin-top:10px}
 .sats div{flex:1;border-radius:3px 3px 0 0;background:var(--line);position:relative;min-width:6px}.legend{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
@@ -133,7 +135,8 @@ footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}f
     <div class="big" id="health">–</div><div class="sub" id="healthSub"></div>
     <div class="kv" id="trk"></div></div>
   <div class="card c8"><div class="lbl">System clock offset
-      <span class="seg" id="rangeSel" role="group" aria-label="Time range"><button data-r="1h">1h</button><button data-r="6h">6h</button><button data-r="24h">24h</button></span></div>
+      <span class="cact"><label title="Mark sync, GPS and source problems and recoveries on the chart"><input type="checkbox" id="evMk" checked> Events</label>
+      <span class="seg" id="rangeSel" role="group" aria-label="Time range"><button data-r="1h">1h</button><button data-r="6h">6h</button><button data-r="24h">24h</button></span></span></div>
     <div class="chartwrap"><canvas id="chart" role="img" aria-label="System clock offset over time"></canvas><div class="tip" id="tip" hidden></div></div>
     <div class="cmsg" id="histNote" hidden></div></div>
 
@@ -311,14 +314,15 @@ function askPassword(bad){return new Promise(res=>{
   dlg.showModal();inp.focus()})}
 // POST JSON; returns {r,d} (response and parsed body), or null if the person cancelled the password prompt. Network errors throw.
 async function post(url,body){
-  let bad='';
+  let bad='',typed=false;                       // typed: the password in use was just entered by the person and has not been accepted yet
   for(;;){
-    if(!editPw&&(status&&status.edit_locked||bad)){const pw=await askPassword(bad);if(pw===null)return null;editPw=pw}
+    if(!editPw&&(status&&status.edit_locked||bad)){const pw=await askPassword(bad);if(pw===null)return null;editPw=pw;typed=true}
     const h={'Content-Type':'application/json'};if(editPw)h['X-Edit-Password']=encodeURIComponent(editPw);
     const r=await fetch(url,{method:'POST',headers:h,body:JSON.stringify(body)});
     const d=await r.json().catch(()=>({}));
     if(r.status===401){editPw='';try{sessionStorage.removeItem('editPw')}catch(e){}
       bad=d.error==='wrong password'?'Wrong password, try again.':'Password required.';continue}
+    if(r.status===429&&typed)editPw='';             // locked out: don't keep (and later re-send) a password that was never accepted
     if(r.ok&&editPw){try{sessionStorage.setItem('editPw',editPw)}catch(e){}}
     return {r,d}}}
 // ---- events: problems and recoveries (GET /api/events), reloaded only when the server's counter moves ----
@@ -327,7 +331,7 @@ function rel(s){s=Math.max(0,Math.round(s));return s<60?s+'s ago':s<3600?Math.fl
 function when(t){return new Date(t*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
 async function loadEvents(){
   if(evBusy)return;evBusy=true;
-  try{const r=await fetch('/api/events',{cache:'no-store'});if(r.ok){const d=await r.json();evData=d;evRev=d.rev;evKey='';renderEvents()}}catch(e){}finally{evBusy=false}}
+  try{const r=await fetch('/api/events?limit=500',{cache:'no-store'});if(r.ok){const d=await r.json();evData=d;evRev=d.rev;evKey='';renderEvents();draw()}}catch(e){}finally{evBusy=false}}
 function syncEvents(d){
   if(d.events_rev!==undefined&&d.events_rev!==evRev)loadEvents();else renderEvents();
   const n=d.problems||0;$('evn').innerHTML=n?`<span class="evbad">· ${n} active</span>`:'';}
@@ -502,10 +506,26 @@ function scheduleHistory(){clearInterval(hTimer);hTimer=document.hidden?null:set
 $('rangeSel').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b||b.dataset.r===range)return;
   range=b.dataset.r;try{localStorage.setItem('range',range)}catch(e){}
-  markRange();hoverIdx=null;hLoaded=false;H={...H,points:[]};draw();loadHistory();
+  markRange();hoverIdx=null;hoverEv=null;hLoaded=false;H={...H,points:[]};draw();loadHistory();
   scheduleHistory();
 });
 
+// ---- event markers on the chart: problems and recoveries that concern the clock (not Telegram or password events) ----
+const CHART_KINDS=new Set(['sync','gps','falseticker','chrony','gpsd']),MK_COLOR={error:'--bad',warn:'--warn',ok:'--ok'};
+let hoverEv=null,evMarks=(()=>{try{return localStorage.getItem('chartEvents')!=='0'}catch(e){return true}})();
+$('evMk').checked=evMarks;
+$('evMk').onchange=()=>{evMarks=$('evMk').checked;try{localStorage.setItem('chartEvents',evMarks?'1':'0')}catch(e){}hoverEv=null;cvEl.style.cursor='';draw()};
+function chartMarkEvents(list,x0,x1){return(list||[]).filter(e=>CHART_KINDS.has(e.kind)&&e.level in MK_COLOR&&e.t>=x0&&e.t<=x1).sort((a,b)=>a.t-b.t)}
+function evAt(mx){   // events whose marker is within 6 px of x, nearest first
+  if(!geom||!geom.marks)return[];return geom.marks.filter(m=>Math.abs(m.px-mx)<=6).sort((a,b)=>Math.abs(a.px-mx)-Math.abs(b.px-mx)).map(m=>m.e)}
+function openEvent(e){   // jump to the event in the Events panel, expanded (clearing whatever hides it)
+  if($('evProb').checked&&e.level==='ok')$('evProb').checked=false;
+  const vis=((evData&&evData.events)||[]).filter(x=>!$('evProb').checked||x.level==='error'||x.level==='warn');
+  if(vis.findIndex(x=>x.id===e.id)>=30)evAll=true;
+  evOpen.add(e.id);evKey='';renderEvents();
+  const el=document.querySelector(`#evl details[data-id="${e.id}"]`);
+  if(el)el.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+}
 function draw(){
   const cv=$('chart'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
   cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
@@ -523,6 +543,12 @@ function draw(){
   for(let t=Math.ceil((x0-tzo)/step)*step+tzo;t<=x1;t+=step){const px=X(t);if(px<L+18||px>w-R-18)continue;
     x.beginPath();x.moveTo(px,T);x.lineTo(px,h-B);x.stroke();x.fillText(tfmt(t,{hour:'2-digit',minute:'2-digit'}),px,h-6)}
   x.setLineDash([4,4]);x.strokeStyle=css('--mute');x.beginPath();x.moveTo(L,Y(0));x.lineTo(w-R,Y(0));x.stroke();x.setLineDash([]);
+  geom.marks=[];
+  if(evMarks)chartMarkEvents(evData&&evData.events,x0,x1).forEach(e=>{
+    const px=X(e.t),hot=!!hoverEv&&hoverEv.includes(e);geom.marks.push({e,px});
+    x.globalAlpha=hot?1:.65;x.strokeStyle=x.fillStyle=css(MK_COLOR[e.level]);x.lineWidth=hot?2.4:1.3;x.setLineDash([]);
+    x.beginPath();x.moveTo(px,9);x.lineTo(px,h-B);x.stroke();
+    x.beginPath();x.moveTo(px-4.5,1.5);x.lineTo(px+4.5,1.5);x.lineTo(px,9);x.closePath();x.fill();x.globalAlpha=1});
   // split at gaps so missing data is shown as missing, not interpolated
   const segs=[];let cur=[];pts.forEach((p,i)=>{if(i&&p[0]-pts[i-1][0]>gap){segs.push(cur);cur=[]}cur.push(p)});segs.push(cur);
   const acc=css('--acc');
@@ -540,6 +566,12 @@ function draw(){
 }
 function showTip(){
   const tip=$('tip'),pts=H.points||[];
+  if(hoverEv&&hoverEv.length&&geom){
+    const o={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'},px=geom.X(hoverEv[0].t),first=hoverEv.slice(0,4);
+    tip.innerHTML=first.map(e=>`<div class="ev1"><span class="mk ${esc(e.level)}"></span><b>${esc(e.title)}</b><div class="foot">${esc(tfmt(e.t,o))}${(e.detail||'').split('\n')[0]?' · '+esc((e.detail||'').split('\n')[0].slice(0,110)):''}</div></div>`).join('')
+      +(hoverEv.length>4?`<div class="foot">+${hoverEv.length-4} more here</div>`:'')+'<div class="foot">Click to see it in the Events panel</div>';
+    tip.hidden=false;const tw=tip.offsetWidth;let left=px+14;if(left+tw>geom.w-4)left=px-14-tw;
+    tip.style.left=Math.max(4,left)+'px';tip.style.top='22px';return}
   if(hoverIdx==null||!geom||hoverIdx>=pts.length){tip.hidden=true;return}
   const p=pts[hoverIdx],px=geom.X(p[0]),band=p[3]-p[2]>.005,bk=H.bucket||0;
   const o={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'};if(bk<60)o.second='2-digit';
@@ -553,14 +585,18 @@ function showTip(){
 const cvEl=$('chart');
 cvEl.addEventListener('pointermove',e=>{
   const pts=H.points||[];if(!geom||pts.length<2)return;
-  const mx=e.clientX-cvEl.getBoundingClientRect().left;let i=null;
+  const mx=e.clientX-cvEl.getBoundingClientRect().left;let i=null,was=hoverEv;
+  const hit=mx>=geom.L-6&&mx<=geom.w-geom.R+6?evAt(mx):[];
+  if(hit.length){const same=was&&was.length===hit.length&&was.every((v,k)=>v===hit[k]);hoverEv=hit;cvEl.style.cursor='pointer';if(!same||hoverIdx!=null){hoverIdx=null;draw()}return}
+  hoverEv=null;cvEl.style.cursor='';
   if(mx>=geom.L&&mx<=geom.w-geom.R){
     const t=geom.x0+(mx-geom.L)/(geom.w-geom.L-geom.R)*(geom.x1-geom.x0);let a=0,b=pts.length-1;
     while(b-a>1){const m=(a+b)>>1;if(pts[m][0]<t)a=m;else b=m}
     const j=Math.abs(pts[a][0]-t)<=Math.abs(pts[b][0]-t)?a:b;if(Math.abs(geom.X(pts[j][0])-mx)<40)i=j}
-  if(i!==hoverIdx){hoverIdx=i;draw()}
+  if(i!==hoverIdx||was){hoverIdx=i;draw()}
 });
-cvEl.addEventListener('pointerleave',()=>{if(hoverIdx!=null){hoverIdx=null;draw()}});
+cvEl.addEventListener('pointerleave',()=>{if(hoverIdx!=null||hoverEv){hoverIdx=null;hoverEv=null;cvEl.style.cursor='';draw()}});
+cvEl.addEventListener('click',e=>{const hit=evAt(e.clientX-cvEl.getBoundingClientRect().left);if(hit.length)openEvent(hit[0])});   // (a tap has no earlier pointermove, so look again here)
 addEventListener('resize',draw);
 
 function applyStatus(){

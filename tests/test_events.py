@@ -65,9 +65,9 @@ class ClearEndpoint(unittest.TestCase):
     @classmethod
     def tearDownClass(cls): cls.srv.shutdown(); cls.srv.server_close()
     def setUp(self):
-        mock.patch.object(app, "log").start(); self.ev = events.EventLog(None); mock.patch.object(app, "EVENTS", self.ev).start(); app._auth_fails.clear()
+        mock.patch.object(app, "log").start(); self.ev = events.EventLog(None); mock.patch.object(app, "EVENTS", self.ev).start(); app._auth_reset()
         for t in ("a", "b", "c"): self.ev.add("error", "sync", t)
-    def tearDown(self): mock.patch.stopall(); app._auth_fails.clear()
+    def tearDown(self): mock.patch.stopall(); app._auth_reset()
     def post(self, pw=None):
         from urllib.parse import quote
         h = {"Content-Type": "application/json"}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """homelab-ntp - stdlib-only backend for chrony + gpsd. Set DEMO=1 for fake data."""
-import hmac, json, math, os, random, re, shutil, signal, socket, subprocess, sys, threading, time
+import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, subprocess, sys, threading, time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -36,21 +36,46 @@ def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
 # EDIT_PASSWORD (or EDIT_PASSWORD_FILE for a Docker secret) protects renaming/deleting clients, renaming time sources and the Telegram
 # test message. Unset = open, as before. The UI sends it in the X-Edit-Password header, percent-encoded so any characters survive.
 EDIT_PASSWORD = alerts.secret("EDIT_PASSWORD")
-AUTH_MAX_FAILS, AUTH_WINDOW = 5, 60            # this many wrong guesses within this many seconds locks changes for the rest of the window
-_auth_fails, _auth_lock = deque(), threading.Lock()
+# Guessing is limited per client address, so one device (or someone on the same network) cannot lock the others out:
+AUTH_MAX_FAILS, AUTH_WINDOW = 5, 60            # this many wrong guesses from one address within this many seconds lock that address for the rest of the window
+AUTH_GLOBAL_MAX = 30                           # backstop against guessing from many addresses at once: this many wrong guesses in total lock everyone for the window
+_auth_fails, _auth_all, _auth_lock = {}, deque(), threading.Lock()   # address -> recent wrong-guess times; all wrong-guess times (bounds the dict above to AUTH_GLOBAL_MAX entries)
 
-def password_problem(header):
-    """None if the request may proceed, else (status, message). Constant-time compare; global lockout against guessing."""
+def client_key(addr):
+    """Who a request counts as for lockouts: the IP address, an IPv6 address as its /64 (privacy addresses rotate inside one), IPv4-mapped IPv6 as the IPv4 address."""
+    try: ip = ipaddress.ip_address(str(addr).split("%")[0])
+    except ValueError: return str(addr)
+    if ip.version == 6: return str(ip.ipv4_mapped) if ip.ipv4_mapped else str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+def _auth_reset():
+    with _auth_lock: _auth_fails.clear(); _auth_all.clear()
+
+def password_problem(header, client="-"):
+    """None if the request may proceed, else (status, message). Constant-time compare. After AUTH_MAX_FAILS wrong guesses from one
+    address that address is locked out (even for the right password) for the rest of the window; AUTH_GLOBAL_MAX wrong guesses in total lock everyone."""
     if not EDIT_PASSWORD: return None
-    given = unquote(header or "")
+    given, key, note = unquote(header or ""), client_key(client), None
     with _auth_lock:
         now = time.time()
-        while _auth_fails and now - _auth_fails[0] > AUTH_WINDOW: _auth_fails.popleft()
-        if len(_auth_fails) >= AUTH_MAX_FAILS:
-            return 429, f"too many wrong passwords; try again in {int(AUTH_WINDOW - (now - _auth_fails[0])) + 1}s"
-        if given and hmac.compare_digest(given.encode(), EDIT_PASSWORD.encode()): return None
-        if given: _auth_fails.append(now)      # an absent password is not a guess (the UI asks before sending)
-        return 401, "wrong password" if given else "password required"
+        while _auth_all and now - _auth_all[0] > AUTH_WINDOW: _auth_all.popleft()
+        for k in list(_auth_fails):
+            d = _auth_fails[k]
+            while d and now - d[0] > AUTH_WINDOW: d.popleft()
+            if not d: del _auth_fails[k]
+        mine = _auth_fails.get(key)
+        if mine and len(mine) >= AUTH_MAX_FAILS: return 429, f"too many wrong passwords from this address; try again in {int(AUTH_WINDOW - (now - mine[0])) + 1}s"
+        if len(_auth_all) >= AUTH_GLOBAL_MAX: return 429, f"too many wrong passwords across the network; try again in {int(AUTH_WINDOW - (now - _auth_all[0])) + 1}s"
+        if given and hmac.compare_digest(given.encode(), EDIT_PASSWORD.encode()):
+            _auth_fails.pop(key, None); return None           # the right password clears that address's count
+        if given:                                              # an absent password is not a guess (the UI asks before sending)
+            d = _auth_fails.setdefault(key, deque()); d.append(now); _auth_all.append(now)
+            if len(d) == AUTH_MAX_FAILS: note = ("Repeated wrong passwords", f"{key} entered a wrong password {AUTH_MAX_FAILS} times within {AUTH_WINDOW}s. Changes from that address are blocked for the rest of the window.")
+            elif len(_auth_all) == AUTH_GLOBAL_MAX: note = ("Many wrong passwords across the network", f"{AUTH_GLOBAL_MAX} wrong passwords within {AUTH_WINDOW}s from {len(_auth_fails)} address(es), the latest being {key}. All changes are blocked for the rest of the window.")
+        out = (401, "wrong password" if given else "password required")
+    if note:
+        log(f"auth: {note[1]}"); record("warn", "security", *note)
+    return out
 
 # ---- chrony output parsing -------------------------------------------------
 # `chronyc -c` prints header-less CSV, so columns are positional. Each parser below checks the
@@ -713,7 +738,7 @@ class H(BaseHTTPRequestHandler):
         if path not in self.POST_ROUTES: return self.send(404, b"not found", "text/plain")
         bad = self.csrf_problem()
         if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
-        bad = password_problem(self.headers.get("X-Edit-Password"))
+        bad = password_problem(self.headers.get("X-Edit-Password"), self.client_address[0])
         if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
         try:
             n = int(self.headers.get("Content-Length", 0))
