@@ -326,6 +326,8 @@ config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml
 ```
 
+**Base image.** The image is built on Alpine Linux 3.25 (`FROM alpine:3.25` in the Dockerfile), with `python3`, `chrony` and `gpsd` from Alpine's repositories (chrony 4.9 and gpsd 3.27 at the time of the upgrade); Python is used for the standard library only, so there is nothing to `pip install`. Alpine 3.25 fetches packages from `cdn.alpinelinux.org`, so if you build behind a firewall or proxy with an allow-list of domains, add that name. When a newer Alpine release comes out, change the version in the `FROM` line, run the tests (`python3 -m unittest discover -s tests`), and build the image once locally before tagging a release.
+
 ## License
 
 [MIT](LICENSE) © 2026 Ameer Dawood

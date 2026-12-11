@@ -60,6 +60,10 @@ class BuildWiring(unittest.TestCase):
             self.assertIn(f"{a}=${a}", d)
         self.assertGreater(d.index("ARG APP_VERSION"), d.rindex("COPY "))
         self.assertRegex(d, r"(?m)^ARG APP_VERSION=dev$")
+    def test_base_image_is_a_specific_alpine_release_and_every_installed_package_is_still_used(self):
+        d = self.read("Dockerfile")
+        self.assertRegex(d, r"(?m)^FROM alpine:3\.\d+$")                                  # a release, never latest/edge, so builds are repeatable
+        for pkg in ("python3", "chrony", "gpsd"): self.assertRegex(d, rf"apk add --no-cache[^\n]*\b{pkg}\b")
     def test_workflow_passes_the_tag_and_commit(self):
         w = self.read(".github", "workflows", "build.yml")
         for a in ("APP_VERSION=${{ steps.ver.outputs.version }}", "GIT_SHA=${{ github.sha }}", "GIT_REPO=${{ github.repository }}", "labels: ${{ steps.meta.outputs.labels }}"):
