@@ -27,8 +27,10 @@ class Served:
         self.since = None            # when counting began
         self.last_raw = None         # chrony's counters at the previous reading
         self.pending, self.raw_dirty = {}, False     # minute -> counts not yet on disk; whether last_raw still has to be saved
-        self.file_lines, self.last_compact, self.rev = 0, 0.0, 0
-        self._wkey = self._wval = None
+        self.file_lines, self.last_compact = 0, 0.0
+        # Running sums per window, so reading them is O(1) instead of a pass over up to 43,000 minutes on every poll.
+        # Invariant: _sums[k] is the total of the buckets with minute > _cursor - span(k) (future minutes count as "now").
+        self._cursor, self._sums = None, None
 
     # ---------------------------------------------------------------- loading
     def load(self, now=None):
@@ -64,6 +66,7 @@ class Served:
             first = min(merged) * 60
             self.since = first if self.since is None else min(self.since, first)
         self.total = [self.base[i] + sum(v[i] for v in self.buckets.values()) for i in range(3)]
+        self._cursor = self._sums = None                    # the buckets changed under the running sums: rebuild on next read
         self.file_lines, self.last_compact = lines, now
         if bad: self.log(f"served: ignored {bad} unreadable line(s) in {self.path}")
         if bad or folded or lines != len(merged) + (1 if has_base else 0):     # expired, duplicate or unreadable lines: clean up now
@@ -95,24 +98,41 @@ class Served:
         b, p = self.buckets.setdefault(m, [0, 0, 0]), self.pending.setdefault(m, [0, 0, 0])
         for i in range(3): b[i] += delta[i]; p[i] += delta[i]; self.total[i] += delta[i]
         if self.since is None or now < self.since: self.since = now
-        self.rev += 1
+        self._shift(m, delta, +1)
 
     # ---------------------------------------------------------------- reading
+    def _shift(self, m, v, sign):                           # caller holds the lock: a bucket changed by `v` (sign +1 / -1), keep the running sums true
+        if self._cursor is None: return
+        for k, span in WINDOWS.items():
+            if m > self._cursor - span:
+                s = self._sums[k]; s[0] += sign * v[0]; s[1] += sign * v[1]; s[2] += sign * v[2]
+
+    def _rebuild(self, nm):                                 # the slow, always-right way: one pass over every bucket
+        sums = {k: [0, 0, 0] for k in WINDOWS}
+        for m, v in self.buckets.items():
+            for k, span in WINDOWS.items():
+                if m > nm - span:
+                    s = sums[k]; s[0] += v[0]; s[1] += v[1]; s[2] += v[2]
+        self._sums, self._cursor = sums, nm
+
+    def _advance(self, nm):                                 # move the running sums to minute `nm`
+        c = self._cursor
+        if c is None or nm < c or nm - c > 1000: return self._rebuild(nm)       # first read, clock went back, or a long gap: just recount
+        if nm == c: return
+        for k, span in WINDOWS.items():
+            s = self._sums[k]
+            for m in range(c - span + 1, nm - span + 1):    # the minutes that just fell out of this window
+                v = self.buckets.get(m)
+                if v: s[0] -= v[0]; s[1] -= v[1]; s[2] -= v[2]
+        self._cursor = nm
+
     def windows(self, now=None):
         """{'1h': [ntp, drops, nke], '24h': ..., '7d': ..., '30d': ..., 'forever': ..., 'since': unix time or None}"""
         now = self.now() if now is None else now
-        nm = int(now // 60)
         with self.lock:
-            key = (nm, self.rev)
-            if self._wkey == key: return self._wval
-            acc = {k: [0, 0, 0] for k in WINDOWS}
-            for m, v in self.buckets.items():
-                age = max(0, nm - m)                        # minutes ago; 0 is the current minute
-                for k, span in WINDOWS.items():
-                    if age < span:
-                        a = acc[k]; a[0] += v[0]; a[1] += v[1]; a[2] += v[2]
+            self._advance(int(now // 60))                   # minute 0 is "now": a window of N minutes holds the current minute and the N-1 before it
+            acc = {k: list(v) for k, v in self._sums.items()}
             acc["forever"] = list(self.total); acc["since"] = self.since
-            self._wkey, self._wval = key, acc
             return acc
 
     # ---------------------------------------------------------------- saving
@@ -126,6 +146,7 @@ class Served:
         for m in [m for m in self.buckets if m < cutoff]:
             v = self.buckets.pop(m); self.pending.pop(m, None)
             for i in range(3): self.base[i] += v[i]
+            self._shift(m, v, -1)                           # (normally older than every window already; this keeps the sums right if the clock disagrees)
 
     def _flush(self, now):
         self._fold(now)
