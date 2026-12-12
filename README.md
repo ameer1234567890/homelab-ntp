@@ -14,7 +14,7 @@ It bundles three things, supervised by one tiny init script:
 
 ## Features
 
-- **Sync health at a glance**: Synchronised / Drifting / Out of sync, plus offset, frequency error, stratum, RMS and root delay/dispersion
+- **Sync health at a glance**: Synchronised / Slightly off / Out of sync / Not synchronised (with the reason and configurable limits), plus offset, frequency error, stratum, RMS and root delay/dispersion
 - **Offset history chart** with 1h / 6h / 24h ranges, a min–max band so short spikes stay visible, gaps where data is missing, a hover tooltip (time, offset, min/max, frequency), and **event markers**: coloured lines mark when sync was lost or restored, a source became a falseticker, or GPS or chrony had problems (hover for details, click to jump to that event in the Events panel; the *Events* checkbox hides them). The last 24 hours are saved and survive container restarts and recreations; anything older is deleted automatically. No external libraries or CDN, so it works fully offline
 - **GPS panel**: fix type, position, altitude, HDOP/PDOP, estimated time error, the detected receiver (driver and chip, e.g. `u-blox · HW 00070000`), and a signal-strength chart colored by constellation (GPS, Galileo, GLONASS, BeiDou, SBAS, QZSS, NavIC) with used/seen counts
 - **Sky view**: a polar plot of every satellite by azimuth and elevation (north up, zenith at the centre, horizon at the rim), colored by constellation, with a table of constellation, PRN, elevation, azimuth, signal strength and whether each satellite is used in the fix
@@ -60,6 +60,18 @@ docker logs -f homelab-ntp
 ```
 
 ## Using the dashboard
+
+**Sync status.** The *Sync status* card turns the clock's state into one of four labels, so you can tell at a glance whether anything needs attention (hover the label for the rules, with your actual limits):
+
+| Label | Colour | Meaning |
+|---|---|---|
+| **Synchronised** | green | chrony is synchronised and the system clock's offset is **under 1 ms** |
+| **Slightly off** | amber | chrony is synchronised, but the offset is **1 ms or more** (and under 100 ms). The clock is usable, just less accurate than you may want |
+| **Out of sync** | red | the offset is **100 ms or more** |
+| **Not synchronised** | red | chrony itself reports "Not synchronised", **whatever the offset is**. A free-running clock can still be within a millisecond for a while, so a small offset is not proof that anything is being kept in sync |
+| *Stale data* | grey | the dashboard has no current data, so it makes no claim about the clock |
+
+Below the label, a line says why when it is not green, for example "Offset 2.3 ms is over the 1 ms tolerance". The two limits are `SYNC_WARN_MS` (default 1) and `SYNC_BAD_MS` (default 100), in milliseconds and fractions are fine (`0.25` is 250 µs). Network-only setups, and GPS without a PPS signal, often sit a little above 1 ms and spend their time on amber even though nothing is wrong; raising `SYNC_WARN_MS` to something like 5 or 10 fits those. A pending leap second ("Insert second" or "Delete second") still counts as synchronised. These labels are only for display: the Telegram alerts have their own rules (see below) and do not use these limits. If you set a value that is not a positive number, or `SYNC_WARN_MS` is not below `SYNC_BAD_MS`, the log says so and the defaults (1 and 100) are used.
 
 **Event markers on the chart.** Problems and recoveries that concern the clock are drawn on the offset chart as thin vertical lines with a small flag at the top: red for a problem (sync lost, GPS fix lost, a falseticker, chrony unreadable), amber for a warning (gpsd connection trouble), green for a recovery. They line up with the offset curve, so you can see at a glance what the clock did when something happened. Hover a flag for the event's title, time and first line of detail (events that fall within a pixel or two of each other are listed together); click it to jump to that event, expanded, in the Events panel. Tick or untick **Events** above the chart to show or hide the markers (remembered in your browser). Telegram, password and log-housekeeping events are not drawn, since they say nothing about the clock; they are still in the Events panel. Only events that are still in the event log appear, so clearing the log removes the markers too.
 
@@ -147,6 +159,7 @@ Set these under `environment:` in `docker-compose.yml`.
 |---|---|---|
 | `PORT` | `8080` (image) / `5433` (compose) | Dashboard listen port. Keep the `ports:` mapping and this value in sync; the health check follows it |
 | `EDIT_PASSWORD` | none | If set, the dashboard asks for this password before it renames or deletes clients (including **Delete all…**), renames time sources, clears the event log, or sends the Telegram test message. Viewing stays open. `EDIT_PASSWORD_FILE` reads it from a file instead (Docker secret) |
+| `SYNC_WARN_MS` / `SYNC_BAD_MS` | `1` / `100` | Offset limits, in milliseconds, for the Sync status label: **Slightly off** (amber) from `SYNC_WARN_MS`, **Out of sync** (red) from `SYNC_BAD_MS`. `SYNC_WARN_MS` must be the smaller. Display only: they do not affect alerts |
 | `GPS_ENABLED` | `1` | Set to `0` (or `false`/`no`/`off`) to disable GPS altogether: no gpsd, no GPS refclock in chrony, no GPS panels in the UI, no GPS alerts |
 | `GPS_DEVICE` | `/dev/ttyACM0` | Serial device for gpsd. If missing, the container starts without GPS |
 | `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |

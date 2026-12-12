@@ -189,6 +189,17 @@ $('theme').textContent=root.dataset.theme==='dark'?'☀️':'🌙';
 
 const css=n=>getComputedStyle(root).getPropertyValue(n).trim();
 // seconds -> human string with adaptive unit
+// ---- sync status: green / amber / red from chrony's leap status and the offset; the limits come from SYNC_WARN_MS / SYNC_BAD_MS ----
+const SYNC_DEFAULT={warn_ms:1,bad_ms:100};
+function msText(ms){return ms>=1000?+(ms/1000).toPrecision(3)+' s':ms>=1?+ms.toPrecision(3)+' ms':+(ms*1000).toPrecision(3)+' µs'}
+function syncState(t,th){
+  th=th&&th.warn_ms>0&&th.bad_ms>th.warn_ms?th:SYNC_DEFAULT;const ms=Math.abs(t.offset)*1000;
+  if(/not\s*sync/i.test(t.leap||''))return{level:'bad',label:'Not synchronised',why:'chrony reports no synchronisation, whatever the offset'};   // (a pending leap second is still synchronised)
+  if(ms>=th.bad_ms)return{level:'bad',label:'Out of sync',why:`Offset ${msText(ms)} is over the ${msText(th.bad_ms)} limit`};
+  if(ms>=th.warn_ms)return{level:'warn',label:'Slightly off',why:`Offset ${msText(ms)} is over the ${msText(th.warn_ms)} tolerance`};
+  return{level:'ok',label:'Synchronised',why:''}}
+function syncHelp(th){th=th&&th.warn_ms>0&&th.bad_ms>th.warn_ms?th:SYNC_DEFAULT;
+  return `Synchronised: chrony is synchronised and the offset is under ${msText(th.warn_ms)}.\nSlightly off: the offset is ${msText(th.warn_ms)} or more.\nOut of sync: the offset is ${msText(th.bad_ms)} or more.\nNot synchronised: chrony reports no synchronisation, whatever the offset.\n(Limits: SYNC_WARN_MS and SYNC_BAD_MS.)`}
 function dur(s){const a=Math.abs(s);if(a<1e-6)return[(s*1e9).toFixed(0),'ns'];if(a<1e-3)return[(s*1e6).toFixed(2),'µs'];if(a<1)return[(s*1e3).toFixed(3),'ms'];return[s.toFixed(3),'s']}
 const dstr=s=>dur(s).join(' ');
 const num=n=>Number(n||0).toLocaleString();
@@ -214,9 +225,10 @@ function render(d){
   const w=(c.warnings||[]);$('warn').hidden=!w.length;$('warn').textContent=w.length?'⚠ '+w.slice(0,3).join(' · ')+(w.length>3?` (+${w.length-3} more)`:''):'';
   if(!t){$('health').textContent=d.error?'No data':'Waiting…';$('healthSub').textContent=d.error?'See the error above':'Waiting for the first sample';return}
   const upd=Math.round(Date.now()/1000-d.updated);
-  const off=Math.abs(t.offset), good=t.leap==='Normal'&&off<1e-3, warn=off<0.1;
-  $('health').innerHTML=stale?`<span style="color:var(--mute)">Stale data</span>`:`<span style="color:var(--${good?'ok':warn?'warn':'bad'})">${good?'Synchronised':warn?'Drifting':'Out of sync'}</span>`;
-  $('healthSub').textContent=stale?`Last good update ${ago(upd)} · not current`:`Updated every ${t.interval.toFixed(0)}s · RMS ${dstr(t.rms)}`;
+  const st=syncState(t,d.sync_thresholds);
+  $('health').innerHTML=stale?`<span style="color:var(--mute)">Stale data</span>`:`<span style="color:var(--${st.level})">${st.label}</span>`;
+  $('health').title=syncHelp(d.sync_thresholds);
+  $('healthSub').textContent=stale?`Last good update ${ago(upd)} · not current`:st.why?`${st.why} · RMS ${dstr(t.rms)}`:`Updated every ${t.interval.toFixed(0)}s · RMS ${dstr(t.rms)}`;
   $('leap').textContent=t.leap||'';
   $('trk').innerHTML=row('Reference',esc(t.ref_display||t.refid))+row('Last offset',dstr(t.last_offset))+row('Root delay',dstr(t.root_delay))+row('Root dispersion',dstr(t.root_disp));
   const [ov,ou]=dur(t.offset);$('offset').innerHTML=`${t.offset>=0?'+':''}${ov}<small>${ou}</small>`;

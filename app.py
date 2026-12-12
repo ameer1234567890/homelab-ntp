@@ -32,6 +32,21 @@ lock = threading.Lock()
 
 def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
 
+def _env_ms(name, default):
+    """A positive, finite number of milliseconds from the environment; the default (and a log line) if it is blank or not one."""
+    raw = os.environ.get(name, "").strip()
+    if not raw: return default
+    try: v = float(raw)
+    except ValueError: v = float("nan")
+    if not math.isfinite(v) or v <= 0:
+        log(f"{name}={raw!r} is not a positive number of milliseconds; using {default:g}"); return default
+    return v
+# How far the clock may be off before the dashboard's sync status turns amber (WARN) and red (BAD).
+SYNC_WARN_MS, SYNC_BAD_MS = _env_ms("SYNC_WARN_MS", 1.0), _env_ms("SYNC_BAD_MS", 100.0)
+if SYNC_WARN_MS >= SYNC_BAD_MS:
+    log(f"SYNC_WARN_MS ({SYNC_WARN_MS:g}) must be below SYNC_BAD_MS ({SYNC_BAD_MS:g}); using the defaults 1 and 100")
+    SYNC_WARN_MS, SYNC_BAD_MS = 1.0, 100.0
+
 # ---- optional password for every change made from the dashboard ----
 # EDIT_PASSWORD (or EDIT_PASSWORD_FILE for a Docker secret) protects renaming/deleting clients, renaming time sources and the Telegram
 # test message. Unset = open, as before. The UI sends it in the X-Edit-Password header, percent-encoded so any characters survive.
@@ -777,7 +792,7 @@ class H(BaseHTTPRequestHandler):
             ch = decorate_chrony(snap.get("chrony") or {})
             if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION}).encode()
+            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION, "sync_thresholds": {"warn_ms": SYNC_WARN_MS, "bad_ms": SYNC_BAD_MS}}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
