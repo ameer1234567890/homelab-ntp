@@ -31,3 +31,45 @@ class ChartMarkers(unittest.TestCase):
         self.assertLessEqual(500, 1000)                                                                    # the server's own cap
     def test_toggle_and_handlers_exist(self):
         for needle in ('id="evMk"', "chartMarkEvents(", "evAt(", "openEvent(", "'chartEvents'"): self.assertIn(needle, self.html)
+
+
+import json, shutil, subprocess, unittest as _ut
+
+
+@_ut.skipUnless(shutil.which("node"), "node is not installed: the page's marker logic is not run")
+class FoldedRowsOnThePage(unittest.TestCase):
+    """A row that folded many events (flapping) is drawn on the chart as one marker per transition, and counts as a problem in the list."""
+    @classmethod
+    def setUpClass(cls):
+        h = read("static", "index.html")
+        a = h.index("const CHART_KINDS"); b = h.index("\n", a)
+        c, d = h.index("const MARK_LEVEL"), h.index("function evAt")
+        e = h.index("function isProblem"); f = h.index("\n", e)
+        cls.code = h[a:b] + "\nconst MK_COLOR_CHECK=1;\n" + h[c:d] + "\n" + h[e:f] + "\n"
+    def run_js(self, expr):
+        out = subprocess.run(["node", "-e", self.code + f"\nconsole.log(JSON.stringify({expr}))"], capture_output=True, text=True, check=True).stdout
+        return json.loads(out)
+
+    def test_plain_events_are_filtered_by_kind_level_and_range_and_sorted(self):
+        ev = [{"id": 1, "t": 50, "level": "error", "kind": "sync", "title": "a"}, {"id": 2, "t": 20, "level": "ok", "kind": "gps", "title": "b"},
+              {"id": 3, "t": 30, "level": "warn", "kind": "telegram", "title": "c"}, {"id": 4, "t": 40, "level": "info", "kind": "sync", "title": "d"},
+              {"id": 5, "t": 5, "level": "error", "kind": "sync", "title": "e"}, {"id": 6, "t": 99, "level": "error", "kind": "sync", "title": "f"}]
+        self.assertEqual([e["id"] for e in self.run_js(f"chartMarkEvents({json.dumps(ev)}, 10, 60)")], [2, 1])
+    def test_a_flapping_row_gets_a_marker_for_every_transition(self):
+        row = {"id": 7, "t": 400, "level": "ok", "kind": "falseticker", "title": "X — flapped 3 times", "flap": True, "count": 3,
+               "marks": [[100, "e"], [160, "o"], [220, "e"], [280, "o"], [340, "e"], [400, "o"]]}
+        got = self.run_js(f"chartMarkEvents([{json.dumps(row)}], 0, 1000)")
+        self.assertEqual([(m["t"], m["level"]) for m in got], [(100, "error"), (160, "ok"), (220, "error"), (280, "ok"), (340, "error"), (400, "ok")])
+        self.assertTrue(all(m["id"] == 7 and m["title"] == "X — flapped 3 times" for m in got))            # all of them open the one row when clicked
+    def test_only_the_transitions_inside_the_range_are_drawn(self):
+        row = {"id": 7, "t": 400, "level": "ok", "kind": "gps", "flap": True, "marks": [[100, "e"], [160, "o"], [220, "w"], [900, "o"]]}
+        self.assertEqual([m["t"] for m in self.run_js(f"chartMarkEvents([{json.dumps(row)}], 150, 300)")], [160, 220])
+        self.assertEqual(self.run_js(f"chartMarkEvents([{json.dumps(row)}], 150, 300)")[1]["level"], "warn")
+    def test_a_repeat_row_without_marks_is_a_single_marker_at_its_latest_time(self):
+        row = {"id": 8, "t": 77, "level": "warn", "kind": "gpsd", "title": "gpsd connection problem (×4)", "count": 4}
+        self.assertEqual([(m["id"], m["t"]) for m in self.run_js(f"chartMarkEvents([{json.dumps(row)}], 0, 100)")], [(8, 77)])
+    def test_unknown_mark_codes_fall_back_to_the_rows_level(self):
+        row = {"id": 9, "t": 50, "level": "error", "kind": "sync", "flap": True, "marks": [[10, "?"]]}
+        self.assertEqual(self.run_js(f"chartMarkEvents([{json.dumps(row)}], 0, 100)")[0]["level"], "error")
+    def test_a_flapping_row_counts_as_a_problem_even_while_the_source_is_up(self):
+        self.assertEqual(self.run_js('[{level:"error"},{level:"warn"},{level:"ok"},{level:"info"},{level:"ok",flap:true}].map(isProblem)'), [True, True, False, False, True])

@@ -201,7 +201,7 @@ class Alerts:
     the 'resolved' message."""
     def __init__(self, send, name, after=60, recover_after=30, grace=600, repeat=0, url="", store=None, log=print, now=time.time, report=None):
         self.send, self.name, self.after, self.recover_after, self.grace, self.repeat = send, name, after, recover_after, grace, repeat
-        self.report = report or (lambda *a, **k: None)     # report(level, kind, title, detail): feeds the web UI's event log
+        self.report = report or (lambda *a, **k: None)     # report(level, kind, title, detail, key): feeds the web UI's event log; `key` names the alert, so repeats of it can be folded
         self.url, self.store, self.log, self.now = url, store, log, now
         self.t0, self.keys, self.lock = now(), {}, threading.Lock()
         self._load()
@@ -254,7 +254,7 @@ class Alerts:
                         st["active"], st["sent_at"], changed = True, now, True
                         since = time.strftime("%H:%M:%S", time.gmtime(st["began"])) + " UTC"
                         self.send(self._msg("🔴", bad_title, msg, f"Since {since}.", st["ctx"]))
-                        self.report("error", key.partition(":")[0], bad_title, "\n".join([msg, f"Since {since}.", *st["ctx"]]))
+                        self.report("error", key.partition(":")[0], bad_title, "\n".join([msg, f"Since {since}.", *st["ctx"]]), key)
                     elif st["active"] and self.repeat and now - st["sent_at"] >= self.repeat:
                         st["sent_at"] = now
                         self.send(self._msg("🔴", "Still: " + bad_title, msg, f"Ongoing for {fmt_dur(now - st['began'])}.", st.get("ctx") or []))
@@ -262,7 +262,7 @@ class Alerts:
                     if st["clear_since"] is None: st["clear_since"] = now
                     if now - st["clear_since"] >= self.recover_after:
                         self.send(self._msg("🟢", ok_title, info.get(key.partition(":")[0], ""), f"Resolved after {fmt_dur(now - st['began'])}."))
-                        self.report("ok", key.partition(":")[0], ok_title, "\n".join(x for x in (info.get(key.partition(":")[0], ""), f"Resolved after {fmt_dur(now - st['began'])}.") if x))
+                        self.report("ok", key.partition(":")[0], ok_title, "\n".join(x for x in (info.get(key.partition(":")[0], ""), f"Resolved after {fmt_dur(now - st['began'])}.") if x), key)
                         del self.keys[key]; changed = True
                 else:
                     del self.keys[key]   # was only pending (never announced) and has cleared

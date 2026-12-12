@@ -511,10 +511,11 @@ SERVED = served.Served(os.path.join(_data_dir(), "ntp-served.jsonl") if HISTORY_
 
 # ---- event log: problems and recoveries, shown in the web UI (see events.py) ----
 EVENTS = events.EventLog(None if DEMO or os.environ.get("EVENTS_PERSIST", "1") == "0" else os.path.join(_data_dir(), "events.jsonl"),
-                         size=_env_num("EVENT_LOG_SIZE", 500, 10), log=log)
-def record(level, kind, title, detail=""):
-    """Add to the event log; never raises."""
-    try: EVENTS.add(level, kind, title, detail)
+                         size=_env_num("EVENT_LOG_SIZE", 500, 10), log=log,
+                         flap_window=_env_num("EVENT_FLAP_MINUTES", 30, 0) * 60)      # 0 = never fold repeats
+def record(level, kind, title, detail="", key=None):
+    """Add to the event log (key: which stream it belongs to, see events.py; default its kind); never raises."""
+    try: EVENTS.add(level, kind, title, detail, key=key)
     except Exception as e: log(f"events: {e!r}")
 
 # ---- Telegram alerts (see alerts.py) ----
@@ -642,15 +643,23 @@ def demo_offset(t): return 2.2e-6 * math.sin(t / 40) + 1.5e-6 * math.sin(t / 720
 def demo_freq(t): return -4.213 + 0.01 * math.sin(t / 40) + 0.05 * math.sin(t / 9000)
 
 def seed_demo_events(ev, now=None):
-    """A few believable events so the Events panel is not empty in demo mode."""
+    """A few believable events so the Events panel is not empty in demo mode (oldest first, as real events arrive)."""
     now = now or time.time()
-    for ago_s, level, kind, title, detail in [
+    entries = [
         (5 * 3600 + 40, "error", "sync", "Time sync lost", "no time source is selected\nSince 09:12:08 UTC.\n\n· Reference: none (stratum 0), leap status: Not synchronised\n· 1 of 4 source(s) answering\n• GPS: unreachable, stratum 0, reach 0, never replied\n• time.cloudflare.com: combined, stratum 3, reach 377, last reply 12s ago, offset +1.20 ms"),
         (5 * 3600 - 20, "ok", "sync", "Time sync restored", "Reference GPS, offset +120 ns.\nResolved after 1m 0s."),
         (3 * 3600, "error", "falseticker", "Falseticker: time.google.com (216.239.35.0)", "chrony excluded it from time selection: its offset (+212.40 ms) disagrees with the other sources.\nSince 11:03:51 UTC.\n\n· time.google.com (216.239.35.0): falseticker, stratum 1, reach 377, last reply 9s ago, offset +212.40 ms\n· Agreeing sources: GPS +80 ns"),
         (3 * 3600 - 600, "ok", "falseticker", "Source agrees again: time.google.com (216.239.35.0)", "Resolved after 10m 0s."),
-        (3600, "warn", "telegram", "Telegram delivery failing", "cannot reach Telegram: [Errno -3] Temporary failure in name resolution\nWill keep retrying.\nMessage: 🔴 ntp-1 · Time sync lost")]:
-        ev.add(level, kind, title, detail, t=now - ago_s)
+        (3600, "warn", "telegram", "Telegram delivery failing", "cannot reach Telegram: [Errno -3] Temporary failure in name resolution\nWill keep retrying.\nMessage: 🔴 ntp-1 · Time sync lost")]
+    flaky, key = "ntp.flaky.example (203.0.113.7)", "falseticker:ntp.flaky.example (203.0.113.7)"
+    def flapping():                                                         # a source that keeps dropping out: 7 outages, folded into one row
+        for cycle in range(7):
+            down = now - 2 * 3600 + cycle * 540
+            ev.add("error", "falseticker", f"Falseticker: {flaky}", f"chrony excluded it from time selection: its offset (+{180 + cycle * 7}.00 ms) disagrees with the other sources.", t=down, key=key)
+            ev.add("ok", "falseticker", f"Source agrees again: {flaky}", "Resolved after 4m 0s.", t=down + 240, key=key)
+    for ago_s, level, kind, title, detail in [e for e in entries if e[0] > 2 * 3600]: ev.add(level, kind, title, detail, t=now - ago_s)
+    flapping()
+    for ago_s, level, kind, title, detail in [e for e in entries if e[0] <= 2 * 3600]: ev.add(level, kind, title, detail, t=now - ago_s)
 
 def seed_demo_served(sv, now=None):
     """Believable request counts: minute by minute for the last 25 hours, then one entry per hour back 40 days (some of it beyond the retained 30)."""

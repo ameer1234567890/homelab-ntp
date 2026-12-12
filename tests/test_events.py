@@ -121,7 +121,7 @@ class Notifications(unittest.TestCase):
         self.a.update({"sync": "no time source is selected"}, context={"sync": ["Reference: none", "• a: unreachable"]}, now=1000.0)
         msg = self.sent[0]; self.assertIn("Time sync lost", msg); self.assertIn("no time source is selected", msg)
         self.assertIn("Since 00:16:40 UTC.", msg); self.assertIn("· Reference: none", msg); self.assertIn("• a: unreachable", msg)
-        lvl, kind, title, detail = self.ev[0]; self.assertEqual((lvl, kind, title), ("error", "sync", "Time sync lost"))
+        lvl, kind, title, detail, key = self.ev[0]; self.assertEqual((lvl, kind, title, key), ("error", "sync", "Time sync lost", "sync"))
         self.assertIn("Reference: none", detail); self.assertIn("Since 00:16:40 UTC.", detail)
     def test_recovery_is_reported_with_duration(self):
         self.a.update({"sync": "x"}, now=1000.0); self.a.update({"sync": None}, info={"sync": "Reference GPS."}, evaluated={"sync"}, now=1075.0)
@@ -190,5 +190,6 @@ class Wiring(unittest.TestCase):
                 self.assertEqual([e["title"] for e in ev.query()], ["chrony output could not be fully read", "chrony status readable again", "Cannot read chrony status"])
         finally: app.state.clear(); app.state.update(old); app._seen_warns = set()
     def test_demo_events_seed(self):
-        ev = events.EventLog(None); app.seed_demo_events(ev, now=10000.0); q = ev.query(); self.assertEqual(len(q), 5); self.assertTrue(all(e["t"] < 10000.0 for e in q))
+        ev = events.EventLog(None); app.seed_demo_events(ev, now=100000.0); q = ev.query(); self.assertEqual(len(q), 6); self.assertTrue(all(e["t"] < 100000.0 for e in q))
         self.assertEqual({e["level"] for e in q}, {"error", "ok", "warn"})
+        flap = [e for e in q if e.get("flap")]; self.assertEqual(len(flap), 1); self.assertEqual(flap[0]["count"], 7); self.assertIn("flapped 7 times", flap[0]["title"])   # the demo shows the folding

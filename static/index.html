@@ -347,6 +347,7 @@ async function loadEvents(){
 function syncEvents(d){
   if(d.events_rev!==undefined&&d.events_rev!==evRev)loadEvents();else renderEvents();
   const n=d.problems||0;$('evn').innerHTML=n?`<span class="evbad">· ${n} active</span>`:'';}
+function isProblem(e){return e.level==='error'||e.level==='warn'||!!e.flap}   // a row that flapped is a problem even while the source is up again
 function renderEvents(){
   if(!evData)return;
   if($('evConf').hidden)$('evClr').hidden=!(evData.events||[]).length;
@@ -354,9 +355,9 @@ function renderEvents(){
   const key=[evRev,prob,evAll,Math.floor(now/30),(evData.active||[]).length].join('|');if(key===evKey)return;evKey=key;   // don't rebuild (and collapse/deselect) on every poll
   const act=evData.active||[];
   $('evAct').innerHTML=act.length?`<div class="evact">${act.map(a=>`<div class="evh"><span class="dot" style="background:var(--bad)"></span><span class="tt">${esc(a.title)}</span><span class="tm">since ${esc(when(a.since))} · ${esc(rel(now-a.since))}</span><div class="evd">${esc(a.detail||'')}</div></div>`).join('')}</div>`:'';
-  const all=(evData.events||[]).filter(e=>!prob||e.level==='error'||e.level==='warn'),shown=evAll?all:all.slice(0,30);
+  const all=(evData.events||[]).filter(e=>!prob||isProblem(e)),shown=evAll?all:all.slice(0,30);
   $('evl').innerHTML=shown.map(e=>{const first=(e.detail||'').split('\n')[0];
-    return `<li class="ev ${esc(e.level)}"><details data-id="${e.id}"${evOpen.has(e.id)?' open':''}><summary><span class="dot"></span><span class="tt">${esc(e.title)}</span><span class="tm" title="${esc(when(e.t))}">${esc(rel(now-e.t))}</span>${first?`<span class="sub">${esc(first)}</span>`:''}</summary>${e.detail?`<pre>${esc(when(e.t)+'\n'+e.detail)}</pre>`:''}</details></li>`}).join('');
+    return `<li class="ev ${esc(e.level)}"><details data-id="${e.id}"${evOpen.has(e.id)?' open':''}><summary><span class="dot"></span><span class="tt">${esc(e.title)}</span><span class="tm" title="${esc(e.first&&e.first<e.t?when(e.first)+' → '+when(e.t):when(e.t))}">${esc(rel(now-e.t))}</span>${first?`<span class="sub">${esc(first)}</span>`:''}</summary>${e.detail?`<pre>${esc(when(e.t)+'\n'+e.detail)}</pre>`:''}</details></li>`}).join('');
   $('evEmpty').hidden=all.length>0;$('evEmpty').textContent=prob&&(evData.events||[]).length?'No problems recorded.':'Nothing has gone wrong yet.';
   $('evMore').hidden=all.length<=30;$('evInfo').textContent=`Showing ${shown.length} of ${all.length}`;$('evAll').textContent=evAll?'Show fewer':'Show all';}
 let evMsgTimer;function evMsg(t,bad){const m=$('evMsg');m.textContent=t;m.className='cmsg'+(bad?' bad':'');clearTimeout(evMsgTimer);evMsgTimer=setTimeout(()=>{m.textContent=''},12000)}
@@ -528,12 +529,18 @@ const CHART_KINDS=new Set(['sync','gps','falseticker','offset','sats','chrony','
 let hoverEv=null,evMarks=(()=>{try{return localStorage.getItem('chartEvents')!=='0'}catch(e){return true}})();
 $('evMk').checked=evMarks;
 $('evMk').onchange=()=>{evMarks=$('evMk').checked;try{localStorage.setItem('chartEvents',evMarks?'1':'0')}catch(e){}hoverEv=null;cvEl.style.cursor='';draw()};
-function chartMarkEvents(list,x0,x1){return(list||[]).filter(e=>CHART_KINDS.has(e.kind)&&e.level in MK_COLOR&&e.t>=x0&&e.t<=x1).sort((a,b)=>a.t-b.t)}
+const MARK_LEVEL={e:'error',w:'warn',o:'ok'};
+function chartMarkEvents(list,x0,x1){   // a flapping row stands for many events: each of its transitions gets its own marker
+  const out=[];
+  for(const e of list||[]){if(!CHART_KINDS.has(e.kind))continue;
+    if(e.marks&&e.marks.length)for(const m of e.marks)out.push({...e,t:m[0],level:MARK_LEVEL[m[1]]||e.level});
+    else out.push(e)}
+  return out.filter(e=>e.level in MK_COLOR&&e.t>=x0&&e.t<=x1).sort((a,b)=>a.t-b.t)}
 function evAt(mx){   // events whose marker is within 6 px of x, nearest first
   if(!geom||!geom.marks)return[];return geom.marks.filter(m=>Math.abs(m.px-mx)<=6).sort((a,b)=>Math.abs(a.px-mx)-Math.abs(b.px-mx)).map(m=>m.e)}
 function openEvent(e){   // jump to the event in the Events panel, expanded (clearing whatever hides it)
   if($('evProb').checked&&e.level==='ok')$('evProb').checked=false;
-  const vis=((evData&&evData.events)||[]).filter(x=>!$('evProb').checked||x.level==='error'||x.level==='warn');
+  const vis=((evData&&evData.events)||[]).filter(x=>!$('evProb').checked||isProblem(x));
   if(vis.findIndex(x=>x.id===e.id)>=30)evAll=true;
   evOpen.add(e.id);evKey='';renderEvents();
   const el=document.querySelector(`#evl details[data-id="${e.id}"]`);

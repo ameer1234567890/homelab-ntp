@@ -14,6 +14,7 @@ services:
       # - GPS_DEVICE=/dev/ttyACM0
       # - CHRONYD_ARGS=-d -x      # drop -x to let chrony discipline the host clock
       # - EDIT_PASSWORD=change-me    # require a password to rename/delete clients, rename sources, clear the event log, send the Telegram test (or EDIT_PASSWORD_FILE=/run/secrets/...)
+      # - EVENT_FLAP_MINUTES=30      # a problem that recovers and returns within 30 min is folded into one "flapped N times" event (0 = never fold)
       # - ALERT_OFFSET_MS=5          # Telegram/Events alert when the clock is more than 5 ms off (also switches that alert on)
       # - ALERT_MIN_SATS=5           # ...and when fewer than 5 GPS satellites are used
       # - SYNC_WARN_MS=1             # Sync status turns amber from this offset (ms)...
