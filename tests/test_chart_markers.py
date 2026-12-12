@@ -14,13 +14,13 @@ class ChartMarkers(unittest.TestCase):
     html = read("static", "index.html")
     def kinds_on_the_page(self): return set(re.search(r"const CHART_KINDS=new Set\(\[([^\]]*)\]\)", self.html).group(1).replace("'", "").split(","))
     def test_the_chart_marks_exactly_the_clock_related_kinds(self):
-        self.assertEqual(self.kinds_on_the_page(), {"sync", "gps", "falseticker", "chrony", "gpsd"})
+        self.assertEqual(self.kinds_on_the_page(), {"sync", "gps", "falseticker", "offset", "sats", "chrony", "gpsd"})
     def test_each_marked_kind_is_really_emitted_by_the_backend(self):
         src = read("app.py") + read("alerts.py")
         for kind in ("chrony", "gpsd"): self.assertRegex(src, rf'record\("[a-z]+", "{kind}"')
         a = alerts.Alerts(send=lambda m: None, name="n", after=0, grace=0, report=lambda *x: self.seen.append(x[1])); self.seen = []
-        a.update({"sync": "x", "gps": "y", "falseticker:z": "w"})
-        self.assertEqual(set(self.seen), {"sync", "gps", "falseticker"})                                  # alert categories become event kinds
+        a.update({"sync": "x", "gps": "y", "falseticker:z": "w", "offset": "o", "sats": "s"})
+        self.assertEqual(set(self.seen), {"sync", "gps", "falseticker", "offset", "sats"})                                  # alert categories become event kinds
     def test_non_clock_events_stay_off_the_chart(self):
         src = read("app.py") + read("alerts.py")
         for kind in ("telegram", "security", "events"):

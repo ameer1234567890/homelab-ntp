@@ -423,7 +423,8 @@ function renderAlerts(al){
   if(!al.configured){b.className='pill';b.innerHTML='🔕<span class="pt"> alerts off</span>';b.title='Telegram alerts are off. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to enable them (see the README).';return}
   const act=al.active||[];b.className='pill'+(act.length?' alarm':'');
   b.innerHTML='🔔<span class="pt"> Telegram</span>'+(act.length?` · <b>${act.length}<span class="pt"> active</span></b>`:'')+(al.last_error?' <span style="color:var(--bad)">⚠<span class="pt"> send failing</span></span>':'');
-  b.title=['Telegram alerts on. Watching: '+(al.monitoring||[]).join(', ')+'.',
+  const lim=al.limits||{},rule=m=>m==='offset'&&lim.offset_ms?`offset beyond ±${msText(lim.offset_ms)}`:m==='sats'&&lim.min_sats?`satellites used below ${lim.min_sats}`:m;
+  b.title=['Telegram alerts on. Watching: '+(al.monitoring||[]).map(rule).join(', ')+'.',
     al.grace_left>0?`Startup grace: no alerts for another ${span(al.grace_left)}.`:'',
     ...act.map(a=>`ACTIVE since ${new Date(a.since*1000).toLocaleTimeString()}: ${a.title}. ${a.detail}`),
     al.last_error?'Last send error: '+al.last_error:'', al.queued?`${al.queued} message(s) waiting to be delivered.`:'',
@@ -523,7 +524,7 @@ $('rangeSel').addEventListener('click',e=>{
 });
 
 // ---- event markers on the chart: problems and recoveries that concern the clock (not Telegram or password events) ----
-const CHART_KINDS=new Set(['sync','gps','falseticker','chrony','gpsd']),MK_COLOR={error:'--bad',warn:'--warn',ok:'--ok'};
+const CHART_KINDS=new Set(['sync','gps','falseticker','offset','sats','chrony','gpsd']),MK_COLOR={error:'--bad',warn:'--warn',ok:'--ok'};
 let hoverEv=null,evMarks=(()=>{try{return localStorage.getItem('chartEvents')!=='0'}catch(e){return true}})();
 $('evMk').checked=evMarks;
 $('evMk').onchange=()=>{evMarks=$('evMk').checked;try{localStorage.setItem('chartEvents',evMarks?'1':'0')}catch(e){}hoverEv=null;cvEl.style.cursor='';draw()};

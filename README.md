@@ -24,7 +24,7 @@ It bundles three things, supervised by one tiny init script:
 - **Version in the footer**, taken from the git tag the image was built from (links to that release on GitHub)
 - **NTP requests served** shown for the last 1 hour, 24 hours, 7 days, 30 days or Forever (your choice is remembered), counted persistently so the numbers survive chrony, container restarts and recreations
 - **Events panel** listing every problem and recovery (sync lost, GPS, falseticker, chrony or gpsd errors, Telegram delivery failures) with full diagnostic details, kept across restarts
-- **Telegram alerts** when time sync is lost, the GPS fix is lost, or chrony flags a source as a falseticker, with recovery messages, flap protection and retry when the internet is down (see below)
+- **Telegram alerts** when time sync is lost, the GPS fix is lost, chrony flags a source as a falseticker, and, if you switch them on, when the clock offset goes above a limit you choose or too few satellites are used, with details, recovery messages, flap protection and retry when the internet is down (see below)
 - **Dark mode** toggle (follows your system setting on first visit, then remembers your choice)
 - Self-healing: if gpsd, chronyd or the dashboard crashes, it is restarted after 3 seconds
 
@@ -73,7 +73,7 @@ docker logs -f homelab-ntp
 
 Below the label, a line says why when it is not green, for example "Offset 2.3 ms is over the 1 ms tolerance". The two limits are `SYNC_WARN_MS` (default 1) and `SYNC_BAD_MS` (default 100), in milliseconds and fractions are fine (`0.25` is 250 µs). Network-only setups, and GPS without a PPS signal, often sit a little above 1 ms and spend their time on amber even though nothing is wrong; raising `SYNC_WARN_MS` to something like 5 or 10 fits those. A pending leap second ("Insert second" or "Delete second") still counts as synchronised. These labels are only for display: the Telegram alerts have their own rules (see below) and do not use these limits. If you set a value that is not a positive number, or `SYNC_WARN_MS` is not below `SYNC_BAD_MS`, the log says so and the defaults (1 and 100) are used.
 
-**Event markers on the chart.** Problems and recoveries that concern the clock are drawn on the offset chart as thin vertical lines with a small flag at the top: red for a problem (sync lost, GPS fix lost, a falseticker, chrony unreadable), amber for a warning (gpsd connection trouble), green for a recovery. They line up with the offset curve, so you can see at a glance what the clock did when something happened. Hover a flag for the event's title, time and first line of detail (events that fall within a pixel or two of each other are listed together); click it to jump to that event, expanded, in the Events panel. Tick or untick **Events** above the chart to show or hide the markers (remembered in your browser). Telegram, password and log-housekeeping events are not drawn, since they say nothing about the clock; they are still in the Events panel. Only events that are still in the event log appear, so clearing the log removes the markers too.
+**Event markers on the chart.** Problems and recoveries that concern the clock are drawn on the offset chart as thin vertical lines with a small flag at the top: red for a problem (sync lost, GPS fix lost, a falseticker, the clock offset beyond your limit, too few satellites, chrony unreadable), amber for a warning (gpsd connection trouble), green for a recovery. They line up with the offset curve, so you can see at a glance what the clock did when something happened. Hover a flag for the event's title, time and first line of detail (events that fall within a pixel or two of each other are listed together); click it to jump to that event, expanded, in the Events panel. Tick or untick **Events** above the chart to show or hide the markers (remembered in your browser). Telegram, password and log-housekeeping events are not drawn, since they say nothing about the clock; they are still in the Events panel. Only events that are still in the event log appear, so clearing the log removes the markers too.
 
 **Source names.** Sources are shown by name, not IP address: `time.cloudflare.com` appears as **Cloudflare**, `time.google.com` as **Google**, anything from `pool.ntp.org` as **NTP Pool** (vendor pools such as `debian.pool.ntp.org` as *NTP Pool (Debian)*), plus Microsoft, Apple, Meta, Amazon, NIST, PTB, NICT, Netnod, Ubuntu and others. Hover a name to see its **IP address** and the hostname it was configured with. Servers the dashboard doesn't recognise show their configured hostname, or their IP for sources configured by IP (a server on your LAN, say). Click ✏️ to give any source your own name (for example "Router"); an empty name goes back to the automatic one. A name is stored under the source's hostname when that is unique, and under its IP address when several sources share one hostname (pool members), so each pool member can be named separately. The names come from `chronyc -N`, which prints the hostnames written in `chrony.conf`, matched with the addresses from `chronyc -n`. The *Reference* and *Stratum* cards and Telegram alerts use the same names.
 
@@ -101,7 +101,7 @@ Things to know: counting starts when you first run this version (earlier traffic
 
 ## Events and error details
 
-Whenever something goes wrong or recovers, the dashboard records an **event**: time sync lost or restored, GPS fix lost, a source flagged as a falseticker, chrony or gpsd becoming unreadable, chrony output that could not be parsed, and Telegram messages that could not be delivered. The **Events** panel at the bottom of the page shows them newest first; click an event to expand its details, tick *Problems only* to hide recoveries, and problems that are still ongoing are pinned in red above the list. Events are saved in `events.jsonl` in the data directory, so they survive restarts; the last `EVENT_LOG_SIZE` (default 500) are kept. They are recorded even if Telegram is not set up.
+Whenever something goes wrong or recovers, the dashboard records an **event**: time sync lost or restored, GPS fix lost, a source flagged as a falseticker, the clock offset going beyond `ALERT_OFFSET_MS`, too few GPS satellites (`ALERT_MIN_SATS`), chrony or gpsd becoming unreadable, chrony output that could not be parsed, and Telegram messages that could not be delivered. The **Events** panel at the bottom of the page shows them newest first; click an event to expand its details, tick *Problems only* to hide recoveries, and problems that are still ongoing are pinned in red above the list. Events are saved in `events.jsonl` in the data directory, so they survive restarts; the last `EVENT_LOG_SIZE` (default 500) are kept. They are recorded even if Telegram is not set up.
 
 **Clearing the log.** The **Clear…** button in the Events header (it appears when there is something to clear) deletes every event after an inline confirmation, in memory and in `events.jsonl`. If `EDIT_PASSWORD` is set, it asks for the password first, like the other changes. Clearing does not hide problems that are still ongoing (they stay pinned in red until they resolve), and it records one new entry, "Event log cleared", with how many events were removed, so a cleared log is never silent. If the file cannot be emptied (read-only volume, say), you get an error and nothing is removed.
 
@@ -122,8 +122,20 @@ homelab-ntp can message you on Telegram when something goes wrong. It is off unt
 | 🔴 **Time sync lost** | chrony reports "Not synchronised", no source is selected, chrony has fallen back to its local clock (`local stratum 1` makes it claim stratum 1 even with no real source), or the dashboard cannot read chrony at all |
 | 🔴 **GPS fix lost** | gpsd is not responding, has stopped sending updates, or the receiver has no fix. Only when a GPS device is present (`ALERT_GPS=auto`) |
 | 🔴 **Falseticker: *source*** | chrony excludes a source because its time disagrees with the others (one alert per source, named like in the table, e.g. “Cloudflare (162.159.200.1)”) |
+| 🔴 **Clock offset too large** *(optional)* | the system clock is more than **`ALERT_OFFSET_MS`** milliseconds away from true time, in either direction (default: the dashboard's red limit, `SYNC_BAD_MS`, 100 ms) |
+| 🔴 **Few GPS satellites** *(optional)* | fewer than **`ALERT_MIN_SATS`** satellites are used in the GPS fix (default 4, what a 3D fix needs). Only when a GPS device is present, and only while the receiver has a fix: with no fix, **GPS fix lost** already says so, and you are not told twice |
 
-Each comes with a 🟢 message when it clears, saying how long it lasted.
+Each comes with a 🟢 message when it clears, saying how long it lasted, and every problem message carries the facts you need (when it began, the reference and leap status, each source's state and offset, the GPS fix, satellites, HDOP and receiver).
+
+**The two optional rules.** They are off until you give them a limit, so an upgrade never starts sending new messages by itself. Setting a limit switches its rule on:
+
+```yaml
+    environment:
+      - ALERT_OFFSET_MS=5      # tell me when the clock is more than 5 ms off (fractions work: 0.5 is 500 µs)
+      - ALERT_MIN_SATS=5       # tell me when fewer than 5 satellites are used
+```
+
+Both use the same debounce as the other alerts: the condition must last `ALERT_AFTER` seconds before you hear about it and be gone for `ALERT_RECOVER_AFTER` before the 🟢 message, so a clock hovering around the limit does not produce a stream of messages. Pick `ALERT_OFFSET_MS` with your hardware in mind: a PPS-disciplined GPS stays within microseconds, while a network-only setup commonly wanders by a few milliseconds. If you list the rules yourself with `ALERT_ON` (for example `ALERT_ON=sync,gps,offset,sats`), that list decides, and a limit whose rule is not in it is ignored with a note in the log. Unknown names in `ALERT_ON` (a typo such as `offest`) are reported in the log instead of being ignored silently. Both rules also appear in the Events panel, and on the offset chart as markers, like the other alerts; hover the 🔔 pill to see what is watched, limits included.
 
 **Set it up**
 
@@ -171,7 +183,9 @@ Set these under `environment:` in `docker-compose.yml`.
 | `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
 | `ALLOWED_ORIGINS` | none | Comma-separated extra origins allowed to rename clients from a browser, e.g. `https://ntp.example.lan`. Only needed behind a reverse proxy that rewrites the `Host` header |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | unset | Enable Telegram alerts. Either can instead be given as `..._FILE` pointing at a file (Docker secrets) |
-| `ALERT_ON` | `sync,gps,falseticker` | Which alert types are active |
+| `ALERT_ON` | `sync,gps,falseticker` | Which alert types are active: any of `sync`, `gps`, `falseticker`, `offset`, `sats`. If you leave it out, `offset` and `sats` are added automatically when their limit below is set; if you set it, it decides on its own |
+| `ALERT_OFFSET_MS` | `SYNC_BAD_MS` (100) | Offset limit, in milliseconds, for the **Clock offset too large** alert. Setting it switches that alert on |
+| `ALERT_MIN_SATS` | `4` | Fewest satellites that may be used in the GPS fix before **Few GPS satellites** fires (a whole number, at least 1). Setting it switches that alert on |
 | `ALERT_GPS` | `auto` | `auto`: GPS alerts only if a GPS device exists (or gpsd is remote); `on` / `off` to force |
 | `EVENT_LOG_SIZE` | `500` | How many events the Events panel keeps (older ones are dropped) |
 | `EVENTS_PERSIST` | `1` | `0` keeps events in memory only, not in `events.jsonl` |
@@ -284,7 +298,7 @@ docker exec homelab-ntp nslookup time.cloudflare.com
 
 **The test message fails.** The pill shows Telegram's reason. `401` or `404`: wrong or revoked token. `400 chat not found`: wrong chat ID, or you never pressed Start on the bot (or the bot is not in the group). `403`: you blocked the bot or it was removed. `cannot reach Telegram`: the container has no internet or DNS access.
 
-**A real problem produced no message.** Check, in order: the pill is 🔔 (not 🔕); the startup grace period has passed (hover the pill); the problem lasted longer than `ALERT_AFTER`; for GPS alerts, that the container sees a GPS device (otherwise `ALERT_GPS=auto` disables them; use `ALERT_GPS=on`); and the pill does not show ⚠ (delivery failing).
+**A real problem produced no message.** Check, in order: the pill is 🔔 (not 🔕); the startup grace period has passed (hover the pill); the problem lasted longer than `ALERT_AFTER`; for GPS alerts, that the container sees a GPS device (otherwise `ALERT_GPS=auto` disables them; use `ALERT_GPS=on`); for the offset and satellite alerts, that `ALERT_OFFSET_MS` / `ALERT_MIN_SATS` is set (or the rule is listed in `ALERT_ON`), that the log has no "is not in ALERT_ON" note, and, for satellites, that the receiver has a fix (with none, **GPS fix lost** is the alert you get); and the pill does not show ⚠ (delivery failing).
 
 **Clients all show the same IP.** With published ports (bridge networking), Docker's NAT can hide the real client addresses. Use `network_mode: host` instead of `ports:` if you need real IPs, and remember the dashboard is then on whatever `PORT` is set.
 

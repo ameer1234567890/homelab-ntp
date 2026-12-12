@@ -518,7 +518,19 @@ def record(level, kind, title, detail=""):
     except Exception as e: log(f"events: {e!r}")
 
 # ---- Telegram alerts (see alerts.py) ----
-ALERT_ON = {x.strip() for x in os.environ.get("ALERT_ON", "sync,gps,falseticker").split(",") if x.strip()}
+# The two optional rules have a limit each. Setting a limit is also how you switch its rule on, unless ALERT_ON is given, which then rules alone.
+ALERT_OFFSET_MS = _env_ms("ALERT_OFFSET_MS", SYNC_BAD_MS)           # 'offset': clock further than this (ms) from true time; unset = the dashboard's red limit
+ALERT_MIN_SATS = _env_num("ALERT_MIN_SATS", alerts.DEFAULT_MIN_SATS, 1)   # 'sats': fewer satellites than this used in the fix
+if os.environ.get("ALERT_MIN_SATS", "").strip() and not re.fullmatch(r"\d+(\.0*)?", os.environ["ALERT_MIN_SATS"].strip()):
+    log(f"ALERT_MIN_SATS={os.environ['ALERT_MIN_SATS']!r} is not a whole number; using {ALERT_MIN_SATS}")
+_limit_set = {"offset": bool(os.environ.get("ALERT_OFFSET_MS", "").strip()), "sats": bool(os.environ.get("ALERT_MIN_SATS", "").strip())}
+if "ALERT_ON" in os.environ:
+    ALERT_ON = {x.strip().lower() for x in os.environ["ALERT_ON"].split(",") if x.strip()}
+    for _x in sorted(ALERT_ON - set(alerts.RULES)): log(f"ALERT_ON: unknown alert type {_x!r} ignored (known: {', '.join(alerts.RULES)})")
+    for _r, _v in (("offset", "ALERT_OFFSET_MS"), ("sats", "ALERT_MIN_SATS")):
+        if _limit_set[_r] and _r not in ALERT_ON: log(f"{_v} is set but {_r!r} is not in ALERT_ON, so that alert is off")
+else:
+    ALERT_ON = {"sync", "gps", "falseticker"} | {r for r, on in _limit_set.items() if on}
 GPS_DEVICE = os.environ.get("GPS_DEVICE", "/dev/ttyACM0")
 _gps_alert = os.environ.get("ALERT_GPS", "auto").strip().lower()      # auto: only when a GPS device is present (or gpsd is remote)
 GPS_EXPECTED = GPS_ENABLED and (True if _gps_alert == "on" else False if _gps_alert == "off" else (os.path.exists(GPS_DEVICE) or GPSD[0] not in ("127.0.0.1", "localhost")))
@@ -539,13 +551,14 @@ def alert_tick():
     try:
         with lock: snap = dict(state)
         snap["chrony"] = decorate_chrony(snap.get("chrony") or {})
-        res = alerts.evaluate(snap, ALERT_ON, GPS_EXPECTED)
+        res = alerts.evaluate(snap, ALERT_ON, GPS_EXPECTED, limits={"offset_s": ALERT_OFFSET_MS / 1000, "min_sats": ALERT_MIN_SATS})
         if res: ALERTS.update(*res, context={k: alerts.describe(snap, k) for k, v in res[0].items() if v})
     except Exception as e: log(f"alerts: evaluation failed: {e!r}")
 
 def alert_status():
     on = TELEGRAM.configured
-    return dict(configured=on, monitoring=[c for c in ("sync", "gps", "falseticker") if c in ALERT_ON and (c != "gps" or GPS_EXPECTED)],
+    return dict(configured=on, monitoring=[c for c in alerts.RULES if c in ALERT_ON and (c not in ("gps", "sats") or GPS_EXPECTED)],
+                limits={"offset_ms": ALERT_OFFSET_MS, "min_sats": ALERT_MIN_SATS},
                 active=ALERTS.active(), last_sent=TELEGRAM.last_sent, last_error=TELEGRAM.last_error,
                 queued=TELEGRAM.q.qsize(), grace_left=max(0, int(ALERTS.grace - (time.time() - ALERTS.t0))) if on else 0)
 

@@ -28,6 +28,14 @@ def fmt_offset(s):
     return f"{s:+.2f} s"
 
 
+def fmt_limit(s):
+    """A limit given in seconds, as people write it: '100 ms', '250 µs', '1.5 s'."""
+    ms = s * 1000
+    if ms >= 1000: return f"{ms / 1000:g} s"
+    if ms >= 1: return f"{ms:g} ms"
+    return f"{ms * 1000:g} µs"
+
+
 def fmt_dur(sec):
     sec = int(max(0, sec))
     if sec < 60: return f"{sec}s"
@@ -36,6 +44,10 @@ def fmt_dur(sec):
 
 
 # ------------------------------------------------------------------ conditions
+DEFAULT_OFFSET_LIMIT = 0.1     # seconds: the 'offset' rule fires when the system clock is further than this from true time
+DEFAULT_MIN_SATS = 4           # the 'sats' rule fires when fewer satellites than this are used in the fix (4 is what a 3D fix needs)
+GPS_MAX_AGE = 15               # seconds without a GPS update before the data is called stale
+RULES = ("sync", "gps", "falseticker", "offset", "sats")
 LOCAL_REFIDS = ("7F7F",)   # chrony's `local` directive reports refid 7F7F0101: time comes from the free-running local clock
 
 
@@ -53,7 +65,7 @@ def _gps_problem(g):
         err = (g or {}).get("error")
         return "gpsd is not responding" + (f" ({err})" if err else "")
     if g.get("error"): return f"gpsd connection lost ({g['error']})"
-    if (g.get("age") or 0) > 15: return f"no GPS updates for {int(g['age'])}s"
+    if (g.get("age") or 0) > GPS_MAX_AGE: return f"no GPS updates for {int(g['age'])}s"
     if (g.get("mode") or 0) < 2: return f"no fix ({g.get('used', 0)} of {g.get('seen', 0)} satellites used)"
     return None
 
@@ -92,7 +104,7 @@ def describe(snap, key, now=None):
 def _describe(snap, key, now):
     ch, error = snap.get("chrony") or {}, snap.get("error")
     t, sources, cat, lines = ch.get("tracking") or {}, ch.get("sources") or [], key.partition(":")[0], []
-    if cat == "sync":
+    if cat in ("sync", "offset"):
         if error:
             if snap.get("updated"): lines.append(f"Last successful chrony read: {fmt_dur(now - snap['updated'])} ago")
             if snap.get("error_since"): lines.append(f"chrony has been unreadable for {fmt_dur(now - snap['error_since'])}")
@@ -105,7 +117,7 @@ def _describe(snap, key, now):
         lines.append(f"{len(up)} of {len(sources)} source(s) answering" if sources else "No time sources are configured or visible")
         lines += ["• " + _src_line(s) for s in sources[:6]]
         if len(sources) > 6: lines.append(f"… and {len(sources) - 6} more")
-    elif cat == "gps":
+    elif cat in ("gps", "sats"):
         g = snap.get("gps") or {}
         if not g.get("connected"):
             lines.append("gpsd has not delivered any data" + (f": {g['error']}" if g.get("error") else ""))
@@ -130,10 +142,12 @@ def _describe(snap, key, now):
     return lines
 
 
-def evaluate(snap, monitored, gps_expected):
+def evaluate(snap, monitored, gps_expected, limits=None):
     """-> (conditions, info, evaluated) or None when there is nothing to judge yet.
-    conditions: {key: problem text or None}; keys are 'sync', 'gps', 'falseticker:<source>'.
-    evaluated: categories that were actually judged this time; the rest must be left untouched."""
+    conditions: {key: problem text or None}; keys are 'sync', 'gps', 'offset', 'sats', 'falseticker:<source>'.
+    evaluated: categories that were actually judged this time; the rest must be left untouched.
+    limits: {'offset_s': seconds, 'min_sats': count} for the 'offset' and 'sats' rules (defaults above)."""
+    limits = limits or {}
     ch, error = snap.get("chrony") or {}, snap.get("error")
     t = ch.get("tracking")
     if not t and not error: return None
@@ -148,6 +162,20 @@ def evaluate(snap, monitored, gps_expected):
         g = snap.get("gps")
         conds["gps"] = _gps_problem(g); evaluated.add("gps")
         if g and g.get("connected"): info["gps"] = f"{g.get('used', 0)} of {g.get('seen', 0)} satellites used."
+    if "offset" in monitored and t:
+        lim, off = limits.get("offset_s", DEFAULT_OFFSET_LIMIT), t.get("offset", 0) or 0
+        conds["offset"] = f"system clock offset {fmt_offset(off)} is beyond the ±{fmt_limit(lim)} limit" if abs(off) > lim else None
+        info["offset"] = f"Offset {fmt_offset(off)}, within the ±{fmt_limit(lim)} limit."
+        evaluated.add("offset")
+    if "sats" in monitored and gps_expected:
+        g, lo = snap.get("gps") or {}, limits.get("min_sats", DEFAULT_MIN_SATS)
+        # Judged only while the receiver is delivering a fix: with no fix (or no gpsd) the 'gps' alert already says so, and
+        # judging here would announce the same trouble twice. A 'sats' alert that is already active keeps its state meanwhile.
+        if g.get("connected") and not g.get("error") and (g.get("age") or 0) <= GPS_MAX_AGE and (g.get("mode") or 0) >= 2:
+            used, seen = g.get("used", 0) or 0, g.get("seen", 0) or 0
+            conds["sats"] = f"only {used} of {seen} satellites used in the fix (minimum {lo})" if used < lo else None
+            info["sats"] = f"{used} of {seen} satellites used (minimum {lo})."
+            evaluated.add("sats")
     if "falseticker" in monitored:
         evaluated.add("falseticker")
         for s in sources:
@@ -162,6 +190,7 @@ def evaluate(snap, monitored, gps_expected):
 def _titles(key):
     cat, _, arg = key.partition(":")
     return {"sync": ("Time sync lost", "Time sync restored"), "gps": ("GPS fix lost", "GPS fix restored"),
+            "offset": ("Clock offset too large", "Clock offset back within limit"), "sats": ("Few GPS satellites", "GPS satellites back to normal"),
             "falseticker": (f"Falseticker: {arg}", f"Source agrees again: {arg}")}.get(cat, (key, key))
 
 
