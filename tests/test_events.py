@@ -1,5 +1,5 @@
 """Event log, diagnostic context in alerts, and the /api/events endpoint (stdlib only)."""
-import http.client, json, os, sys, tempfile, threading, unittest
+import http.client, json, os, sys, tempfile, threading, time, unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
@@ -115,6 +115,7 @@ class Describe(unittest.TestCase):
 
 class Notifications(unittest.TestCase):
     def setUp(self):
+        os.environ["TZ"] = "UTC0"; time.tzset(); self.addCleanup(lambda: (os.environ.pop("TZ", None), time.tzset()))     # Telegram's clock times are in the container's zone
         self.sent, self.ev, self.t = [], [], [1000.0]
         self.a = alerts.Alerts(send=self.sent.append, name="ntp-1", after=0, recover_after=0, grace=0, now=lambda: self.t[0], report=lambda *x: self.ev.append(x))
     def test_message_carries_since_time_and_diagnostics_and_the_event_gets_the_same(self):
@@ -122,7 +123,7 @@ class Notifications(unittest.TestCase):
         msg = self.sent[0]; self.assertIn("Time sync lost", msg); self.assertIn("no time source is selected", msg)
         self.assertIn("Since 00:16:40 UTC.", msg); self.assertIn("· Reference: none", msg); self.assertIn("• a: unreachable", msg)
         lvl, kind, title, detail, key = self.ev[0]; self.assertEqual((lvl, kind, title, key), ("error", "sync", "Time sync lost", "sync"))
-        self.assertIn("Reference: none", detail); self.assertIn("Since 00:16:40 UTC.", detail)
+        self.assertIn("Reference: none", detail); self.assertIn("Since 1970-01-01T00:16:40Z.", detail)            # the event log keeps an unambiguous UTC time; the page shows it locally
     def test_recovery_is_reported_with_duration(self):
         self.a.update({"sync": "x"}, now=1000.0); self.a.update({"sync": None}, info={"sync": "Reference GPS."}, evaluated={"sync"}, now=1075.0)
         self.assertEqual([e[:3] for e in self.ev], [("error", "sync", "Time sync lost"), ("ok", "sync", "Time sync restored")]); self.assertIn("Resolved after 1m 15s", self.ev[1][3])

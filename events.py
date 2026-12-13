@@ -19,7 +19,9 @@ MAX_MARKS = 100                    # transitions remembered per flapping row (th
 KEEP = ("id", "t", "level", "kind", "title", "detail", "key")      # always present in a stored row
 
 
-def _utc(t): return time.strftime("%b %d %H:%M:%S", time.gmtime(t)) + " UTC"
+def iso_utc(t):
+    """2026-12-12T09:12:08Z: an unambiguous time inside event text. The dashboard shows it in the viewer's local time."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
 
 class EventLog:
@@ -142,12 +144,12 @@ class EventLog:
         """Title and detail of a folded row, from its counts and the latest occurrence's own detail."""
         n, cause = row["count"], row.get("last", "")
         if row.get("flap"):
-            state = ("Recovered at " if row["level"] == "ok" else "Down since ") + _utc(row["marks"][-1][0]) + "."
+            state = ("Recovered at " if row["level"] == "ok" else "Down since ") + iso_utc(row["marks"][-1][0]) + "."
             row["title"] = f"{row['base']} — flapped {n} times"
-            row["detail"] = f"Flapped {n} times between {_utc(row['first'])} and {_utc(row['t'])}. {state}" + (f"\n\nLatest problem:\n{cause}" if cause else "")
+            row["detail"] = f"Flapped {n} times between {iso_utc(row['first'])} and {iso_utc(row['t'])}. {state}" + (f"\n\nLatest problem:\n{cause}" if cause else "")
         else:
             row["title"] = f"{row['base']} (×{n})"
-            row["detail"] = f"Happened {n} times, first {_utc(row['first'])}, latest {_utc(row['t'])}." + (f"\n\nLatest:\n{cause}" if cause else "")
+            row["detail"] = f"Happened {n} times, first {iso_utc(row['first'])}, latest {iso_utc(row['t'])}." + (f"\n\nLatest:\n{cause}" if cause else "")
         row["detail"] = row["detail"][:3000]
 
     @staticmethod

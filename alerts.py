@@ -28,6 +28,16 @@ def fmt_offset(s):
     return f"{s:+.2f} s"
 
 
+def iso_utc(t):
+    """2026-12-12T09:12:08Z: an unambiguous time inside event text. The dashboard shows it in the viewer's local time."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def fmt_clock(t):
+    """A time of day for a Telegram message, in the container's own time zone (the TZ setting; UTC if there is none), with the zone's name."""
+    return time.strftime("%H:%M:%S %Z", time.localtime(t))
+
+
 def fmt_limit(s):
     """A limit given in seconds, as people write it: '100 ms', '250 µs', '1.5 s'."""
     ms = s * 1000
@@ -252,9 +262,8 @@ class Alerts:
                     if st["began"] is None: st["began"] = now
                     if not st["active"] and now - st["began"] >= self.after:
                         st["active"], st["sent_at"], changed = True, now, True
-                        since = time.strftime("%H:%M:%S", time.gmtime(st["began"])) + " UTC"
-                        self.send(self._msg("🔴", bad_title, msg, f"Since {since}.", st["ctx"]))
-                        self.report("error", key.partition(":")[0], bad_title, "\n".join([msg, f"Since {since}.", *st["ctx"]]), key)
+                        self.send(self._msg("🔴", bad_title, msg, f"Since {fmt_clock(st['began'])}.", st["ctx"]))              # Telegram: the container's local time
+                        self.report("error", key.partition(":")[0], bad_title, "\n".join([msg, f"Since {iso_utc(st['began'])}.", *st["ctx"]]), key)   # event log: the page shows it in the viewer's time
                     elif st["active"] and self.repeat and now - st["sent_at"] >= self.repeat:
                         st["sent_at"] = now
                         self.send(self._msg("🔴", "Still: " + bad_title, msg, f"Ongoing for {fmt_dur(now - st['began'])}.", st.get("ctx") or []))
@@ -334,7 +343,7 @@ class Telegram:
         attempt = 0
         while True:
             late = self.now() - created
-            body = text if late < 90 else text + f"\n<i>(delayed, happened at {time.strftime('%H:%M:%S', time.gmtime(created))} UTC)</i>"
+            body = text if late < 90 else text + f"\n<i>(delayed, happened at {fmt_clock(created)})</i>"
             ok, err, permanent, retry_after = self.send_once(body)
             what = html.unescape(re.sub(r"<[^>]+>", "", text)).strip().splitlines()[0][:120] if text.strip() else ""
             if ok:

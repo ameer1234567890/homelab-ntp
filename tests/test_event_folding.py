@@ -39,7 +39,7 @@ class Flapping(unittest.TestCase):
     def test_the_detail_tells_the_story_and_keeps_the_latest_diagnostics(self):
         ev = EventLog(None); flap(ev, 5); d = ev.query()[0]["detail"]
         self.assertIn("Flapped 5 times between", d); self.assertIn("Latest problem:\noutage 5", d); self.assertNotIn("outage 4", d); self.assertNotIn("outage 1\n", d)
-        self.assertRegex(d, r"between [A-Z][a-z]{2} \d\d \d\d:\d\d:\d\d UTC and [A-Z][a-z]{2} \d\d \d\d:\d\d:\d\d UTC")
+        self.assertRegex(d, r"between \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
     def test_an_updated_row_moves_to_the_top(self):
         ev = EventLog(None); down(ev, T0); up(ev, T0 + 3 * MIN); ev.add("error", "chrony", "Cannot read chrony status", "x", t=T0 + 5 * MIN)
         down(ev, T0 + 10 * MIN); q = ev.query(); self.assertEqual([e["kind"] for e in q], ["falseticker", "chrony"])                  # the flapping row is newest again

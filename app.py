@@ -646,9 +646,9 @@ def seed_demo_events(ev, now=None):
     """A few believable events so the Events panel is not empty in demo mode (oldest first, as real events arrive)."""
     now = now or time.time()
     entries = [
-        (5 * 3600 + 40, "error", "sync", "Time sync lost", "no time source is selected\nSince 09:12:08 UTC.\n\n· Reference: none (stratum 0), leap status: Not synchronised\n· 1 of 4 source(s) answering\n• GPS: unreachable, stratum 0, reach 0, never replied\n• time.cloudflare.com: combined, stratum 3, reach 377, last reply 12s ago, offset +1.20 ms"),
+        (5 * 3600 + 40, "error", "sync", "Time sync lost", f"no time source is selected\nSince {events.iso_utc(now - 5 * 3600 - 100)}.\n\n· Reference: none (stratum 0), leap status: Not synchronised\n· 1 of 4 source(s) answering\n• GPS: unreachable, stratum 0, reach 0, never replied\n• time.cloudflare.com: combined, stratum 3, reach 377, last reply 12s ago, offset +1.20 ms"),
         (5 * 3600 - 20, "ok", "sync", "Time sync restored", "Reference GPS, offset +120 ns.\nResolved after 1m 0s."),
-        (3 * 3600, "error", "falseticker", "Falseticker: time.google.com (216.239.35.0)", "chrony excluded it from time selection: its offset (+212.40 ms) disagrees with the other sources.\nSince 11:03:51 UTC.\n\n· time.google.com (216.239.35.0): falseticker, stratum 1, reach 377, last reply 9s ago, offset +212.40 ms\n· Agreeing sources: GPS +80 ns"),
+        (3 * 3600, "error", "falseticker", "Falseticker: time.google.com (216.239.35.0)", f"chrony excluded it from time selection: its offset (+212.40 ms) disagrees with the other sources.\nSince {events.iso_utc(now - 3 * 3600 - 70)}.\n\n· time.google.com (216.239.35.0): falseticker, stratum 1, reach 377, last reply 9s ago, offset +212.40 ms\n· Agreeing sources: GPS +80 ns"),
         (3 * 3600 - 600, "ok", "falseticker", "Source agrees again: time.google.com (216.239.35.0)", "Resolved after 10m 0s."),
         (3600, "warn", "telegram", "Telegram delivery failing", "cannot reach Telegram: [Errno -3] Temporary failure in name resolution\nWill keep retrying.\nMessage: 🔴 ntp-1 · Time sync lost")]
     flaky, key = "ntp.flaky.example (203.0.113.7)", "falseticker:ntp.flaky.example (203.0.113.7)"

@@ -1,5 +1,5 @@
 FROM alpine:3.25
-RUN apk add --no-cache python3 chrony gpsd
+RUN apk add --no-cache python3 chrony gpsd tzdata
 WORKDIR /app
 COPY app.py supervisor.py alerts.py events.py served.py sourcenames.py ./
 COPY static ./static

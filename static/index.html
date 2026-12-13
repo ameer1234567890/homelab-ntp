@@ -341,6 +341,12 @@ async function post(url,body){
 let evRev=-1,evData=null,evBusy=false,evAll=false,evKey='';const evOpen=new Set();
 function rel(s){s=Math.max(0,Math.round(s));return s<60?s+'s ago':s<3600?Math.floor(s/60)+'m ago':s<86400?Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m ago':Math.floor(s/86400)+'d ago'}
 function when(t){return new Date(t*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+// Times written inside event text are shown in the viewer's local time, like every other time on the page. The server writes them as ISO UTC
+// (2026-12-12T09:12:08Z); events saved by older versions say "Since 09:12:08 UTC", which is placed on the event's own date (`ref`, in seconds).
+const ISO_T=/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\b/g,OLD_T=/\b(\d{2}):(\d{2}):(\d{2}) UTC\b/g;
+function localTimes(text,ref){
+  return String(text==null?'':text).replace(ISO_T,m=>{const t=Date.parse(m);return isNaN(t)?m:when(t/1000)})
+    .replace(OLD_T,(m,h,mi,s)=>{if(!ref)return m;const r=new Date(ref*1000);let t=Date.UTC(r.getUTCFullYear(),r.getUTCMonth(),r.getUTCDate(),+h,+mi,+s);if(t>ref*1000+3600e3)t-=864e5;return when(t/1000)})}
 async function loadEvents(){
   if(evBusy)return;evBusy=true;
   try{const r=await fetch('/api/events?limit=500',{cache:'no-store'});if(r.ok){const d=await r.json();evData=d;evRev=d.rev;evKey='';renderEvents();draw()}}catch(e){}finally{evBusy=false}}
@@ -354,10 +360,10 @@ function renderEvents(){
   const prob=$('evProb').checked,now=Date.now()/1000;
   const key=[evRev,prob,evAll,Math.floor(now/30),(evData.active||[]).length].join('|');if(key===evKey)return;evKey=key;   // don't rebuild (and collapse/deselect) on every poll
   const act=evData.active||[];
-  $('evAct').innerHTML=act.length?`<div class="evact">${act.map(a=>`<div class="evh"><span class="dot" style="background:var(--bad)"></span><span class="tt">${esc(a.title)}</span><span class="tm">since ${esc(when(a.since))} · ${esc(rel(now-a.since))}</span><div class="evd">${esc(a.detail||'')}</div></div>`).join('')}</div>`:'';
+  $('evAct').innerHTML=act.length?`<div class="evact">${act.map(a=>`<div class="evh"><span class="dot" style="background:var(--bad)"></span><span class="tt">${esc(a.title)}</span><span class="tm">since ${esc(when(a.since))} · ${esc(rel(now-a.since))}</span><div class="evd">${esc(localTimes(a.detail,a.since))}</div></div>`).join('')}</div>`:'';
   const all=(evData.events||[]).filter(e=>!prob||isProblem(e)),shown=evAll?all:all.slice(0,30);
-  $('evl').innerHTML=shown.map(e=>{const first=(e.detail||'').split('\n')[0];
-    return `<li class="ev ${esc(e.level)}"><details data-id="${e.id}"${evOpen.has(e.id)?' open':''}><summary><span class="dot"></span><span class="tt">${esc(e.title)}</span><span class="tm" title="${esc(e.first&&e.first<e.t?when(e.first)+' → '+when(e.t):when(e.t))}">${esc(rel(now-e.t))}</span>${first?`<span class="sub">${esc(first)}</span>`:''}</summary>${e.detail?`<pre>${esc(when(e.t)+'\n'+e.detail)}</pre>`:''}</details></li>`}).join('');
+  $('evl').innerHTML=shown.map(e=>{const det=localTimes(e.detail,e.t),first=det.split('\n')[0];
+    return `<li class="ev ${esc(e.level)}"><details data-id="${e.id}"${evOpen.has(e.id)?' open':''}><summary><span class="dot"></span><span class="tt">${esc(e.title)}</span><span class="tm" title="${esc(e.first&&e.first<e.t?when(e.first)+' → '+when(e.t):when(e.t))}">${esc(rel(now-e.t))}</span>${first?`<span class="sub">${esc(first)}</span>`:''}</summary>${det?`<pre>${esc(when(e.t)+'\n'+det)}</pre>`:''}</details></li>`}).join('');
   $('evEmpty').hidden=all.length>0;$('evEmpty').textContent=prob&&(evData.events||[]).length?'No problems recorded.':'Nothing has gone wrong yet.';
   $('evMore').hidden=all.length<=30;$('evInfo').textContent=`Showing ${shown.length} of ${all.length}`;$('evAll').textContent=evAll?'Show fewer':'Show all';}
 let evMsgTimer;function evMsg(t,bad){const m=$('evMsg');m.textContent=t;m.className='cmsg'+(bad?' bad':'');clearTimeout(evMsgTimer);evMsgTimer=setTimeout(()=>{m.textContent=''},12000)}
@@ -427,7 +433,7 @@ function renderAlerts(al){
   const lim=al.limits||{},rule=m=>m==='offset'&&lim.offset_ms?`offset beyond ±${msText(lim.offset_ms)}`:m==='sats'&&lim.min_sats?`satellites used below ${lim.min_sats}`:m;
   b.title=['Telegram alerts on. Watching: '+(al.monitoring||[]).map(rule).join(', ')+'.',
     al.grace_left>0?`Startup grace: no alerts for another ${span(al.grace_left)}.`:'',
-    ...act.map(a=>`ACTIVE since ${new Date(a.since*1000).toLocaleTimeString()}: ${a.title}. ${a.detail}`),
+    ...act.map(a=>`ACTIVE since ${new Date(a.since*1000).toLocaleTimeString()}: ${a.title}. ${localTimes(a.detail,a.since)}`),
     al.last_error?'Last send error: '+al.last_error:'', al.queued?`${al.queued} message(s) waiting to be delivered.`:'',
     'Click to send a test message.'].filter(Boolean).join('\n');
 }
@@ -588,7 +594,7 @@ function showTip(){
   const tip=$('tip'),pts=H.points||[];
   if(hoverEv&&hoverEv.length&&geom){
     const o={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'},px=geom.X(hoverEv[0].t),first=hoverEv.slice(0,4);
-    tip.innerHTML=first.map(e=>`<div class="ev1"><span class="mk ${esc(e.level)}"></span><b>${esc(e.title)}</b><div class="foot">${esc(tfmt(e.t,o))}${(e.detail||'').split('\n')[0]?' · '+esc((e.detail||'').split('\n')[0].slice(0,110)):''}</div></div>`).join('')
+    tip.innerHTML=first.map(e=>`<div class="ev1"><span class="mk ${esc(e.level)}"></span><b>${esc(e.title)}</b><div class="foot">${esc(tfmt(e.t,o))}${localTimes(e.detail,e.t).split('\n')[0]?' · '+esc(localTimes(e.detail,e.t).split('\n')[0].slice(0,110)):''}</div></div>`).join('')
       +(hoverEv.length>4?`<div class="foot">+${hoverEv.length-4} more here</div>`:'')+'<div class="foot">Click to see it in the Events panel</div>';
     tip.hidden=false;const tw=tip.offsetWidth;let left=px+14;if(left+tw>geom.w-4)left=px-14-tw;
     tip.style.left=Math.max(4,left)+'px';tip.style.top='22px';return}
