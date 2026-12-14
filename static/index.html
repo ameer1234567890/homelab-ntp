@@ -141,7 +141,8 @@ footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}f
 <div class="grid">
   <div class="card c4"><div class="lbl">Sync status <span id="leap"></span></div>
     <div class="big" id="health">–</div><div class="sub" id="healthSub"></div>
-    <div class="kv" id="trk"></div></div>
+    <div class="kv" id="trk"></div>
+    <div class="kv" id="clk"><span>Server time</span><span id="srvTime">–</span></div></div>
   <div class="card c8"><div class="lbl">System clock offset
       <span class="cact"><label title="Mark sync, GPS and source problems and recoveries on the chart"><input type="checkbox" id="evMk" checked> Events</label>
       <span class="seg" id="rangeSel" role="group" aria-label="Time range"><button data-r="1h">1h</button><button data-r="6h">6h</button><button data-r="24h">24h</button></span></span></div>
@@ -743,19 +744,28 @@ let busy=false,tTimer=null;
 async function tick(){
   if(busy)return;busy=true;
   try{
-    const r=await fetch('/api/status',{cache:'no-store'});
+    const t0=Date.now(),r=await fetch('/api/status',{cache:'no-store'});
     let d=null;try{d=await r.json()}catch(e){}
+    const t1=Date.now();
     if(!r.ok)throw new Error((d&&d.error)||'HTTP '+r.status);
     if(!d||typeof d!=='object')throw new Error('invalid response');
-    connErr=null;render(d);
+    connErr=null;if(typeof d.now==='number')srvSkew=d.now-(t0+t1)/2000;render(d);renderClock();   // server time minus browser time, measured at the middle of the request
   }catch(e){connErr=e.message||String(e);applyStatus();if(status)render(status)}
   finally{busy=false}
 }
 
 // Poll only while the tab is visible: stop everything when hidden, refresh immediately when shown again.
 // (The backend keeps recording history regardless, so nothing is lost while the tab is in the background.)
-function stopPolling(){clearInterval(tTimer);clearInterval(hTimer);tTimer=hTimer=null}
-function startPolling(){stopPolling();tick();loadHistory();tTimer=setInterval(tick,2000);scheduleHistory()}
+// ---- the server's current time (works without GPS): its clock is what this NTP server hands out, so show that, not the browser's ----
+let srvSkew=null,cTimer=null;
+function renderClock(){
+  const el=$('srvTime');if(!el)return;
+  if(srvSkew==null||stale){el.textContent='–';el.title='No current data from the server';return}
+  const t=Date.now()/1000+srvSkew;
+  el.textContent=tfmt(t,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
+  el.title='UTC '+new Date(t*1000).toISOString().replace(/\.\d+Z$/,'Z')+'\nThe clock of the machine running homelab-ntp (the time it serves), not this browser\'s clock'}
+function stopPolling(){clearInterval(tTimer);clearInterval(hTimer);clearInterval(cTimer);tTimer=hTimer=cTimer=null}
+function startPolling(){stopPolling();tick();loadHistory();tTimer=setInterval(tick,2000);scheduleHistory();cTimer=setInterval(renderClock,1000)}
 document.addEventListener('visibilitychange',()=>document.hidden?stopPolling():startPolling());
 markRange();
 if(!document.hidden)startPolling();   // opened in a background tab: wait until it is actually shown

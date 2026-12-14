@@ -848,7 +848,7 @@ class H(BaseHTTPRequestHandler):
             ch = decorate_chrony(snap.get("chrony") or {})
             if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION, "sync_thresholds": {"warn_ms": SYNC_WARN_MS, "bad_ms": SYNC_BAD_MS}}).encode()
+            body = json.dumps({**snap, "now": time.time(), "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION, "sync_thresholds": {"warn_ms": SYNC_WARN_MS, "bad_ms": SYNC_BAD_MS}}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
