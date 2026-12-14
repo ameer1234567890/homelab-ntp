@@ -4,7 +4,7 @@ import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, subp
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
-import alerts, events, served, sourcenames
+import alerts, events, served, sourcehistory, sourcenames
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
@@ -507,6 +507,21 @@ def storage_status(path, persist, in_container=None, mountinfo="/proc/self/mount
 
 HISTORY = History(os.path.join(_data_dir(), "history.jsonl") if HISTORY_PERSIST and not DEMO else None, HISTORY_INTERVAL)
 HISTORY_STORAGE = storage_status(_data_dir(), bool(HISTORY.path))
+# What each time source reported (one point per measurement chrony took of it), for the per-source chart: the odd one out stands out.
+SRCHIST = sourcehistory.SourceHistory(os.path.join(_data_dir(), "source-history.jsonl") if HISTORY_PERSIST and not DEMO else None, RETENTION)
+
+def source_history_payload(span, now=None):
+    """SRCHIST.query() plus what the page needs to label each line: a display name (your custom name, a provider, the hostname or the
+    IP), the IP, chrony's current state for it, and whether it is still one of chrony's sources."""
+    out = SRCHIST.query(span, now=now)
+    with lock: ch = dict(state.get("chrony") or {})
+    with names_lock: overrides = dict(source_names)
+    current = {s["key"]: s for s in sourcenames.decorate(ch.get("sources") or [], overrides)}
+    for s in out["series"]:
+        c = current.get(s["key"])
+        s.update(label=c["display"] if c else (sourcenames.provider_name(s["key"]) or s["key"]), ip=(c or {}).get("ip") or (s["key"] if sourcenames.is_ip(s["key"]) else None),
+                 state=c["state"] if c else None, current=bool(c))
+    return out
 SERVED = served.Served(os.path.join(_data_dir(), "ntp-served.jsonl") if HISTORY_PERSIST and not DEMO else None, log=log)   # requests served, for 1h/24h/7d/30d/Forever
 
 # ---- event log: problems and recoveries, shown in the web UI (see events.py) ----
@@ -675,26 +690,44 @@ def seed_demo_history(h, now=None):
         t = now - i * h.interval; off = demo_offset(t) * 1e6
         h.samples.append((round(t, 1), round(off, 3), round(off - 0.35, 3), round(off + 0.35, 3), round(demo_freq(t), 4)))
 
+# Demo sources: name -> (typical offset s, scatter s, seconds between measurements). The pool server is the odd one out.
+DEMO_SOURCES = {"GPS": (0.0, 6e-5, 16), "162.159.200.1": (2.1e-4, 1.1e-4, 64), "216.239.35.0": (-1.4e-4, 1.3e-4, 64),
+                "185.125.190.57": (9.0e-4, 2.4e-4, 128), "192.168.1.1": (3.0e-4, 8e-5, 64)}
+def demo_measured(name, t): return math.floor(t / DEMO_SOURCES[name][2]) * DEMO_SOURCES[name][2]   # when `name` last took a measurement
+def demo_src_offset(name, t_rx):
+    """The same answer for the same measurement, so the history and the live table agree (and a repeat poll is not a new sample)."""
+    base, scatter, _ = DEMO_SOURCES[name]
+    return base + 0.25 * scatter * math.sin(t_rx / 2400 + len(name)) + random.Random(f"{name}:{int(t_rx)}").gauss(0, scatter)
+
+def seed_demo_source_history(sh, now=None):
+    now = now or time.time()
+    for name, (_, _, every) in DEMO_SOURCES.items():
+        key = "us.pool.ntp.org" if name == "185.125.190.57" else {"162.159.200.1": "time.cloudflare.com", "216.239.35.0": "time.google.com"}.get(name, name)
+        t = demo_measured(name, now - RETENTION) + every
+        while t <= now: sh.series.setdefault(key, deque()).append((float(t), round(demo_src_offset(name, t) * 1e6, 3))); t += every
+
 _DEMO_T0 = time.time()
 
 def demo():
     t = time.time(); ph = t / 40
     off = demo_offset(t)
+    def so(n): return demo_src_offset(n, demo_measured(n, t))      # each source: the offset of its latest measurement, and how long ago that was
+    def ago(n): return int(t - demo_measured(n, t))
     mix = [0] * 6 + [2] * 4 + [6] * 3 + [3] * 3 + [1]
     sats = [dict(prn=i + 1, el=round(max(5, min(88, random.Random(i).randint(10, 80) + 6 * math.sin(ph / 6 + i))), 1),
                  az=round((random.Random(i + 40).randint(0, 359) + t * 0.02 * (1 + i % 3)) % 360, 1),
                  snr=max(0, int(32 + 10 * math.sin(i + ph / 3))), used=i % 4 != 3, gnss=g, gnss_name=GNSS[g]) for i, g in enumerate(mix)]
     ch = dict(tracking=dict(refid="GPS", stratum=1, offset=off, last_offset=off, rms=9e-7, freq_ppm=demo_freq(t),
               skew=0.012, root_delay=1.2e-4, root_disp=2.1e-4, interval=16, leap="Normal"),
-        sources=[dict(mode="#", state="*", name="GPS", stratum=0, poll=4, reach="377", lastrx=3, offset=off, error=1e-4,
+        sources=[dict(mode="#", state="*", name="GPS", stratum=0, poll=4, reach="377", lastrx=ago("GPS"), offset=so("GPS"), error=1e-4,
                       stats=dict(np=30, span=480, freq_ppm=0.004, skew_ppm=0.021, std_dev=9.5e-5)),
-                 dict(mode="^", state="+", name="162.159.200.1", host="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=21, offset=2.1e-4, error=2e-3,
+                 dict(mode="^", state="+", name="162.159.200.1", host="time.cloudflare.com", stratum=3, poll=6, reach="377", lastrx=ago("162.159.200.1"), offset=so("162.159.200.1"), error=2e-3,
                       stats=dict(np=24, span=1536, freq_ppm=-0.113, skew_ppm=0.092, std_dev=3.1e-4)),
-                 dict(mode="^", state="+", name="216.239.35.0", host="time.google.com", stratum=1, poll=6, reach="377", lastrx=40, offset=-1.4e-4, error=1.8e-3,
+                 dict(mode="^", state="+", name="216.239.35.0", host="time.google.com", stratum=1, poll=6, reach="377", lastrx=ago("216.239.35.0"), offset=so("216.239.35.0"), error=1.8e-3,
                       stats=dict(np=18, span=1210, freq_ppm=0.207, skew_ppm=0.145, std_dev=4.8e-4)),
-                 dict(mode="^", state="-", name="185.125.190.57", host="us.pool.ntp.org", stratum=2, poll=7, reach="376", lastrx=88, offset=9.0e-4, error=5e-3,
+                 dict(mode="^", state="-", name="185.125.190.57", host="us.pool.ntp.org", stratum=2, poll=7, reach="376", lastrx=ago("185.125.190.57"), offset=so("185.125.190.57"), error=5e-3,
                       stats=dict(np=2, span=130, freq_ppm=0.0, skew_ppm=2000000.0, std_dev=1.2e-3)),
-                 dict(mode="^", state="+", name="192.168.1.1", host="192.168.1.1", stratum=2, poll=6, reach="377", lastrx=12, offset=3.0e-4, error=1.5e-3,
+                 dict(mode="^", state="+", name="192.168.1.1", host="192.168.1.1", stratum=2, poll=6, reach="377", lastrx=ago("192.168.1.1"), offset=so("192.168.1.1"), error=1.5e-3,
                       stats=dict(np=20, span=1300, freq_ppm=0.031, skew_ppm=0.07, std_dev=2.2e-4))],
         activity=dict(online=5, offline=0, burst_online=0, burst_offline=0, unresolved=1),
         server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0),
@@ -736,6 +769,7 @@ def poll_once():
         _seen_warns = now_warns
         tr = ch["tracking"]
         HISTORY.add(time.time(), tr["offset"] * 1e6, tr["freq_ppm"])
+        SRCHIST.observe(time.time(), sourcenames.decorate(ch.get("sources") or [], {}))
         srv = ch.get("server") or {}
         if DEMO: SERVED.add(ntp=random.randint(0, 4), drops=1 if random.random() < 0.02 else 0, nke=1 if random.random() < 0.01 else 0)
         elif all(isinstance(srv.get(k), int) for k in ("ntp_hits", "ntp_drops", "nke_hits")):
@@ -745,7 +779,7 @@ def poller():
     last_flush = time.time()
     while True:
         poll_once(); alert_tick()
-        if time.time() - last_flush >= 30: HISTORY.flush(time.time()); SERVED.flush(); last_flush = time.time()
+        if time.time() - last_flush >= 30: HISTORY.flush(time.time()); SRCHIST.flush(time.time()); SERVED.flush(); last_flush = time.time()
         time.sleep(POLL)
 
 class H(BaseHTTPRequestHandler):
@@ -820,6 +854,10 @@ class H(BaseHTTPRequestHandler):
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
             if r not in HIST_RANGES: return self.send(400, json.dumps({"error": "range must be one of: " + ", ".join(HIST_RANGES)}).encode(), "application/json")
             return self.send(200, json.dumps(HISTORY.query(HIST_RANGES[r])).encode(), "application/json")
+        if p == "/api/source-history":
+            r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
+            if r not in HIST_RANGES: return self.send(400, json.dumps({"error": "range must be one of: " + ", ".join(HIST_RANGES)}).encode(), "application/json")
+            return self.send(200, json.dumps(clean(source_history_payload(HIST_RANGES[r]))).encode(), "application/json")
         if p == "/api/events":
             q = parse_qs(urlparse(self.path).query)
             try: limit = max(1, min(int(q.get("limit", ["200"])[0]), 1000))
@@ -841,10 +879,12 @@ def _terminate(*_): raise SystemExit(0)   # lets `finally` below save history on
 
 if __name__ == "__main__":
     loaded = HISTORY.load()
+    src_loaded = SRCHIST.load()
     served_n = SERVED.load()
-    if DEMO: seed_demo_history(HISTORY); seed_demo_events(EVENTS); seed_demo_served(SERVED)
+    if DEMO: seed_demo_history(HISTORY); seed_demo_source_history(SRCHIST); seed_demo_events(EVENTS); seed_demo_served(SERVED)
     elif HISTORY.path:
         print(f"history: loaded {loaded} samples from {HISTORY.path} (kept for {RETENTION // 3600}h)", flush=True)
+        print(f"source history: loaded {src_loaded} points for {len(SRCHIST.series)} source(s) from {SRCHIST.path}", flush=True)
         print(f"served: loaded {served_n} minutes of request counts from {SERVED.path}; {SERVED.total[0]} requests served in total", flush=True)
         if HISTORY_STORAGE["durable"] is False:
             print(f"WARNING: history is stored inside the container ({HISTORY_STORAGE['dir']} is not a mounted volume), so it will be lost when the container is recreated. Mount a volume at {HISTORY_STORAGE['dir']}.", file=sys.stderr, flush=True)
@@ -860,4 +900,4 @@ if __name__ == "__main__":
     print(f"homelab-ntp on :{PORT} (demo={DEMO}, gps={'on' if GPS_ENABLED else 'disabled'})", flush=True)
     signal.signal(signal.SIGTERM, _terminate)
     try: ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
-    finally: HISTORY.close(); SERVED.close()
+    finally: HISTORY.close(); SRCHIST.close(); SERVED.close()

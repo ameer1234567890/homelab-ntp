@@ -62,6 +62,14 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .tip .mk{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--mute)}.tip .mk.error{background:var(--bad)}.tip .mk.warn{background:var(--warn)}.tip .mk.ok{background:var(--ok)}
 .tip .ev1{white-space:normal;max-width:260px;margin-top:5px}.tip .ev1:first-of-type{margin-top:0}.tip .ev1 b{font-weight:600}
 .tip .tr span,.tip .foot{color:var(--mute)}.tip .foot{margin-top:4px;font-size:11px}
+#schart{width:100%;height:240px;display:block;touch-action:pan-y;cursor:crosshair}
+.tip .tr i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.tip .tr b.odd{color:var(--warn)}
+.slegend{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.slegend button{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid transparent;background:var(--chip);color:var(--mute);cursor:pointer;font-variant-numeric:tabular-nums}
+.slegend button i{width:9px;height:9px;border-radius:50%;background:var(--c);flex:none}.slegend button b{color:var(--ink);font-weight:600}
+.slegend button[aria-pressed=true]{border-color:var(--c);background:var(--card)}.slegend button:focus-visible{outline:2px solid var(--acc)}
+.slegend button.gone{opacity:.65}.slegend em{font-style:normal;font-size:11px;font-weight:600;padding:0 6px;border-radius:6px;background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.slegend em.bad{background:color-mix(in srgb,var(--bad) 18%,transparent);color:var(--bad)}.slegend em.mute{background:var(--card);color:var(--mute)}
 .sats{display:flex;align-items:flex-end;gap:4px;height:90px;margin-top:10px}
 .sats div{flex:1;border-radius:3px 3px 0 0;background:var(--line);position:relative;min-width:6px}.legend{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .legend span{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 9px;border-radius:99px;background:var(--chip);color:var(--mute)}
@@ -146,6 +154,12 @@ footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}f
     <span class="seg sm" id="svSel" role="group" aria-label="Interval"><button data-r="1h" title="Last hour">1h</button><button data-r="24h" title="Last 24 hours">24h</button><button data-r="7d" title="Last 7 days">7d</button><button data-r="30d" title="Last 30 days">30d</button><button data-r="forever" title="Since counting began">Forever</button></span>
     <div class="big" id="hits">–</div><div class="sub" id="drops"></div><div class="sub" id="svNote"></div></div>
   <div class="card c3"><div class="lbl">Stratum</div><div class="big" id="stratum">–</div><div class="sub" id="ref"></div></div>
+
+  <div class="card c12" id="srcChartCard"><div class="lbl"><span>Offset by time source</span><span class="cact">same range as above</span></div>
+    <div class="chartwrap"><canvas id="schart" role="img" aria-label="Offset of each time source over time"></canvas><div class="tip" id="stip" hidden></div></div>
+    <div class="slegend" id="slegend" role="group" aria-label="Time sources: choose one to isolate it"></div>
+    <div class="cmsg" id="sOdd" role="status"></div>
+    <div class="cmsg" id="sNote">Each point is one measurement: how far that source's clock was from this machine's. A line near zero agrees with the clock; the one far from the rest is the odd one out. Click a name to isolate it.</div></div>
 
   <div class="card c4" id="gpsCard"><div class="lbl">GPS <span id="fix"></span></div>
     <div class="kv" id="gps"></div>
@@ -517,16 +531,18 @@ let hBusy=null;
 async function loadHistory(){
   const want=range;
   if(hBusy===want)return;hBusy=want;
-  try{const r=await fetch('/api/history?range='+want,{cache:'no-store'});if(!r.ok)throw new Error(r.status);
-    const d=await r.json();if(want!==range)return;H=d;hLoaded=true}catch(e){}
-  finally{if(hBusy===want)hBusy=null}
+  const get=async u=>{const r=await fetch(u+want,{cache:'no-store'});if(!r.ok)throw new Error(r.status);return r.json()};
+  await Promise.all([   // the two are independent: one failing leaves the other chart as it was
+    get('/api/history?range=').then(d=>{if(want===range){H=d;hLoaded=true}}).catch(()=>{}),
+    get('/api/source-history?range=').then(d=>{if(want===range){SH=d;shLoaded=true}}).catch(()=>{})]);
+  if(hBusy===want)hBusy=null;
   draw();
 }
 function scheduleHistory(){clearInterval(hTimer);hTimer=document.hidden?null:setInterval(loadHistory,RANGES[range])}
 $('rangeSel').addEventListener('click',e=>{
   const b=e.target.closest('button');if(!b||b.dataset.r===range)return;
   range=b.dataset.r;try{localStorage.setItem('range',range)}catch(e){}
-  markRange();hoverIdx=null;hoverEv=null;hLoaded=false;H={...H,points:[]};draw();loadHistory();
+  markRange();hoverIdx=null;hoverEv=null;hLoaded=false;H={...H,points:[]};shLoaded=false;SH={...SH,series:[]};sHover=null;draw();loadHistory();
   scheduleHistory();
 });
 
@@ -534,7 +550,7 @@ $('rangeSel').addEventListener('click',e=>{
 const CHART_KINDS=new Set(['sync','gps','falseticker','offset','sats','chrony','gpsd']),MK_COLOR={error:'--bad',warn:'--warn',ok:'--ok'};
 let hoverEv=null,evMarks=(()=>{try{return localStorage.getItem('chartEvents')!=='0'}catch(e){return true}})();
 $('evMk').checked=evMarks;
-$('evMk').onchange=()=>{evMarks=$('evMk').checked;try{localStorage.setItem('chartEvents',evMarks?'1':'0')}catch(e){}hoverEv=null;cvEl.style.cursor='';draw()};
+$('evMk').onchange=()=>{evMarks=$('evMk').checked;try{localStorage.setItem('chartEvents',evMarks?'1':'0')}catch(e){}hoverEv=null;cvEl.style.cursor='';drawOffset()};
 const MARK_LEVEL={e:'error',w:'warn',o:'ok'};
 function chartMarkEvents(list,x0,x1){   // a flapping row stands for many events: each of its transitions gets its own marker
   const out=[];
@@ -552,7 +568,8 @@ function openEvent(e){   // jump to the event in the Events panel, expanded (cle
   const el=document.querySelector(`#evl details[data-id="${e.id}"]`);
   if(el)el.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
 }
-function draw(){
+function draw(){drawOffset();drawSrc()}
+function drawOffset(){
   const cv=$('chart'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
   cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
   const pts=H.points||[];geom=null;x.font='11px system-ui';x.fillStyle=css('--mute');
@@ -613,17 +630,101 @@ cvEl.addEventListener('pointermove',e=>{
   const pts=H.points||[];if(!geom||pts.length<2)return;
   const mx=e.clientX-cvEl.getBoundingClientRect().left;let i=null,was=hoverEv;
   const hit=mx>=geom.L-6&&mx<=geom.w-geom.R+6?evAt(mx):[];
-  if(hit.length){const same=was&&was.length===hit.length&&was.every((v,k)=>v===hit[k]);hoverEv=hit;cvEl.style.cursor='pointer';if(!same||hoverIdx!=null){hoverIdx=null;draw()}return}
+  if(hit.length){const same=was&&was.length===hit.length&&was.every((v,k)=>v===hit[k]);hoverEv=hit;cvEl.style.cursor='pointer';if(!same||hoverIdx!=null){hoverIdx=null;drawOffset()}return}
   hoverEv=null;cvEl.style.cursor='';
   if(mx>=geom.L&&mx<=geom.w-geom.R){
     const t=geom.x0+(mx-geom.L)/(geom.w-geom.L-geom.R)*(geom.x1-geom.x0);let a=0,b=pts.length-1;
     while(b-a>1){const m=(a+b)>>1;if(pts[m][0]<t)a=m;else b=m}
     const j=Math.abs(pts[a][0]-t)<=Math.abs(pts[b][0]-t)?a:b;if(Math.abs(geom.X(pts[j][0])-mx)<40)i=j}
-  if(i!==hoverIdx||was){hoverIdx=i;draw()}
+  if(i!==hoverIdx||was){hoverIdx=i;drawOffset()}
 });
-cvEl.addEventListener('pointerleave',()=>{if(hoverIdx!=null||hoverEv){hoverIdx=null;hoverEv=null;cvEl.style.cursor='';draw()}});
+cvEl.addEventListener('pointerleave',()=>{if(hoverIdx!=null||hoverEv){hoverIdx=null;hoverEv=null;cvEl.style.cursor='';drawOffset()}});
 cvEl.addEventListener('click',e=>{const hit=evAt(e.clientX-cvEl.getBoundingClientRect().left);if(hit.length)openEvent(hit[0])});   // (a tap has no earlier pointermove, so look again here)
 addEventListener('resize',draw);
+
+// ---- offset by time source: one line per source, so the one that disagrees with the others stands out ----
+const SPAL=['#2563eb','#f97316','#10b981','#a855f7','#e11d48','#0891b2','#ca8a04','#64748b','#84cc16','#ec4899','#14b8a6','#8b5cf6'];
+let SH={series:[],span:3600,now:0},shLoaded=false,sHover=null,sGeom=null,sFocus=null,sSig='';
+const sCol=new Map(),sColor=k=>{if(!sCol.has(k))sCol.set(k,SPAL[sCol.size%SPAL.length]);return sCol.get(k)};
+const median=a=>{const v=[...a].sort((x,y)=>x-y),m=v.length>>1;return v.length?(v.length%2?v[m]:(v[m-1]+v[m])/2):0};
+const fmtSigned=v=>(v>0?'+':'')+fmtUs(v);
+const SRC_STATE={x:'falseticker','~':'too variable','?':'unusable'};   // chrony's states that mean "not trusted"
+function sourceLines(){   // the series with what the chart and legend need; names made unique when several sources share one (pool members)
+  const list=(SH.series||[]).filter(s=>s.points&&s.points.length).map(s=>{
+    const sp=s.points.slice(1).map((p,i)=>p[0]-s.points[i][0]);
+    return{...s,med:median(s.points.map(p=>p[1])),gap:Math.max(60,3.5*median(sp)),color:sColor(s.key)}});
+  const n={};list.forEach(s=>n[s.label]=(n[s.label]||0)+1);
+  list.forEach(s=>{s.name=n[s.label]>1&&s.ip?`${s.label} · ${s.ip}`:s.label});
+  return list}
+// The odd one out: of the sources chrony still uses, the one whose typical offset is furthest from the middle of the pack, if it is
+// clearly further (at least 50 µs, and 1.5x the next one). With fewer than three sources there is no "rest" to differ from.
+function oddOneOut(list){
+  const c=list.filter(s=>s.current);if(c.length<3)return null;
+  const m=median(c.map(s=>s.med)),d=c.map(s=>({s,d:Math.abs(s.med-m)})).sort((a,b)=>b.d-a.d);
+  return d[0].d>=50&&d[0].d>=1.5*d[1].d?d[0].s:null}
+function nearestPt(pts,t){let a=0,b=pts.length-1;while(b-a>1){const m=(a+b)>>1;if(pts[m][0]<t)a=m;else b=m}
+  return Math.abs(pts[a][0]-t)<=Math.abs(pts[b][0]-t)?pts[a]:pts[b]}
+function renderSrcLegend(list,odd,foc){
+  const sig=JSON.stringify([foc,odd&&odd.key,list.map(s=>[s.key,s.name,s.color,Math.round(s.med),s.state,s.current])]);
+  if(sig===sSig)return;sSig=sig;
+  $('slegend').innerHTML=[...list].sort((a,b)=>Math.abs(b.med)-Math.abs(a.med)).map(s=>
+    `<button type="button" class="${s.current?'':'gone'}" data-k="${esc(s.key)}" aria-pressed="${foc===s.key}" style="--c:${s.color}" title="${esc(s.ip?s.ip+' · ':'')}median offset over this range"><i></i><b>${esc(s.name)}</b><span>${fmtSigned(s.med)}</span>`
+    +(odd&&odd.key===s.key?'<em title="Furthest from the other sources over this range">odd one out</em>':'')
+    +(SRC_STATE[s.state]?`<em class="bad">${SRC_STATE[s.state]}</em>`:'')+(s.current?'':'<em class="mute">not in use</em>')+'</button>').join('');
+  const o=odd&&list.filter(s=>s.current&&s.key!==odd.key);
+  $('sOdd').textContent=odd?`${odd.name} sits furthest from the others: median ${fmtSigned(odd.med)}, while the other sources' median is ${fmtSigned(median(o.map(s=>s.med)))}.`:''}
+$('slegend').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;sFocus=sFocus===b.dataset.k?null:b.dataset.k;drawSrc()});
+function drawSrc(){
+  const cv=$('schart'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+  cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
+  const list=sourceLines(),odd=oddOneOut(list),foc=list.some(s=>s.key===sFocus)?sFocus:null,all=list.flatMap(s=>s.points);
+  sGeom=null;x.font='11px system-ui';x.fillStyle=css('--mute');renderSrcLegend(list,odd,foc);
+  if(all.length<2){x.textAlign='left';x.fillText(shLoaded?'Collecting samples… each source is measured every minute or so':'Loading…',12,24);$('stip').hidden=true;return}
+  const L=62,R=10,T=10,B=24,x1=SH.now||Math.max(...all.map(p=>p[0])),x0=Math.max(x1-SH.span,Math.min(...all.map(p=>p[0])));
+  let lo=Math.min(0,...all.map(p=>p[1])),hi=Math.max(0,...all.map(p=>p[1]));const pad=(hi-lo||1)*.15;lo-=pad;hi+=pad;
+  const X=t=>L+(w-L-R)*(t-x0)/((x1-x0)||1),Y=v=>T+(h-T-B)*(1-(v-lo)/(hi-lo));sGeom={L,R,x0,x1,X,w,h,list};
+  x.strokeStyle=css('--line');x.lineWidth=1;x.textAlign='right';
+  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(fmtUs(v),L-6,y+4)}
+  const step=[60,120,300,600,900,1800,3600,7200,10800,21600,43200].find(v=>(x1-x0)/v<=6)||43200,tzo=new Date(x0*1000).getTimezoneOffset()*60;
+  x.textAlign='center';
+  for(let t=Math.ceil((x0-tzo)/step)*step+tzo;t<=x1;t+=step){const px=X(t);if(px<L+18||px>w-R-18)continue;
+    x.beginPath();x.moveTo(px,T);x.lineTo(px,h-B);x.stroke();x.fillText(tfmt(t,{hour:'2-digit',minute:'2-digit'}),px,h-6)}
+  x.setLineDash([4,4]);x.strokeStyle=css('--mute');x.beginPath();x.moveTo(L,Y(0));x.lineTo(w-R,Y(0));x.stroke();x.setLineDash([]);
+  x.save();x.beginPath();x.rect(L,0,w-L-R,h-B+1);x.clip();
+  // the highlighted line (isolated, else the odd one out) is drawn last, on top and thicker; the rest fade when one is isolated
+  const mark=s=>foc?s.key===foc:!!odd&&s.key===odd.key;
+  [...list].sort((a,b)=>mark(a)-mark(b)).forEach(s=>{
+    const pts=s.points,vis=pts.filter(p=>p[0]>=x0),px=vis.length>1?(X(vis[vis.length-1][0])-X(vis[0][0]))/(vis.length-1):99;
+    x.globalAlpha=(foc&&s.key!==foc)?0.15:1;x.strokeStyle=x.fillStyle=s.color;x.lineWidth=mark(s)?2.6:1.5;x.lineJoin='round';x.setLineDash(s.current?[]:[5,3]);
+    let open=false,prev=null;
+    pts.forEach(p=>{if(prev&&p[0]-prev[0]>s.gap){if(open)x.stroke();open=false}
+      if(!open){x.beginPath();x.moveTo(X(p[0]),Y(p[1]));open=true}else x.lineTo(X(p[0]),Y(p[1]));prev=p});
+    if(open)x.stroke();x.setLineDash([]);
+    pts.forEach((p,i)=>{const lone=(i===0||p[0]-pts[i-1][0]>s.gap)&&(i===pts.length-1||pts[i+1][0]-p[0]>s.gap);   // a point on its own has no line: draw it
+      if(lone||px>=9){x.beginPath();x.arc(X(p[0]),Y(p[1]),mark(s)?3:2.2,0,7);x.fill()}})});
+  x.globalAlpha=1;x.restore();
+  if(sHover!=null){const t=x0+(sHover-L)/(w-L-R)*(x1-x0);
+    x.strokeStyle=css('--mute');x.lineWidth=1;x.setLineDash([3,3]);x.beginPath();x.moveTo(sHover,T);x.lineTo(sHover,h-B);x.stroke();x.setLineDash([]);
+    list.forEach(s=>{if(foc&&s.key!==foc)return;const p=nearestPt(s.points,t);if(Math.abs(p[0]-t)>s.gap)return;
+      x.beginPath();x.arc(X(p[0]),Y(p[1]),4.5,0,7);x.fillStyle=css('--card');x.fill();x.strokeStyle=s.color;x.lineWidth=2;x.stroke()})}
+  showSrcTip(list,odd,foc);
+}
+function showSrcTip(list,odd,foc){
+  const tip=$('stip');if(sHover==null||!sGeom){tip.hidden=true;return}
+  const g=sGeom,t=g.x0+(sHover-g.L)/(g.w-g.L-g.R)*(g.x1-g.x0);
+  const rows=list.filter(s=>!foc||s.key===foc).map(s=>({s,p:nearestPt(s.points,t)})).filter(r=>Math.abs(r.p[0]-t)<=r.s.gap).sort((a,b)=>Math.abs(b.p[1])-Math.abs(a.p[1]));
+  if(!rows.length){tip.hidden=true;return}
+  tip.innerHTML=`<div class="tt">${tfmt(t,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</div>`
+    +rows.map(r=>`<div class="tr"><span><i style="background:${r.s.color}"></i>${esc(r.s.name)}</span><b${odd&&odd.key===r.s.key?' class="odd"':''}>${fmtSigned(r.p[1])}</b></div>`).join('')
+    +'<div class="foot">each source\'s measurement nearest this time</div>';
+  tip.hidden=false;const tw=tip.offsetWidth;let left=sHover+14;if(left+tw>g.w-4)left=sHover-14-tw;
+  tip.style.left=Math.max(4,left)+'px';tip.style.top='10px';
+}
+const scEl=$('schart');
+scEl.addEventListener('pointermove',e=>{
+  if(!sGeom)return;const mx=e.clientX-scEl.getBoundingClientRect().left,v=mx>=sGeom.L&&mx<=sGeom.w-sGeom.R?mx:null;
+  if(v!==sHover){sHover=v;drawSrc()}});
+scEl.addEventListener('pointerleave',()=>{if(sHover!=null){sHover=null;drawSrc()}});
 
 function applyStatus(){
   const d=status,now=Date.now()/1000;let msg='',pill=['ok','live'];stale=false;
