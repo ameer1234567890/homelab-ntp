@@ -86,7 +86,7 @@ class Persistence(unittest.TestCase):
         rows = self.lines(); self.assertEqual(rows[0]["base"], [1000, 0, 0]); self.assertTrue(all(isinstance(r, list) and r[0] >= (T0 - 31 * DAY) // 60 for r in rows[1:]))
         c = Served(self.path); c.load(now=T0 + 120); self.assertEqual(c.windows(T0 + 120)["forever"][0], 1057)        # and it stays that way
     def test_since_survives_folding(self):
-        a = Served(self.path); a.add(ntp=1, now=T0 - 60 * DAY); a.add(ntp=1, now=T0); a.close()
+        a = Served(self.path); a.add(ntp=1, now=T0 - 60 * DAY); a.add(ntp=1, now=T0); a.flush(T0 - 59 * DAY)   # written while the old minute is still inside retention (close() would use the real clock, which made this test depend on today's date)
         b = Served(self.path); b.load(now=T0 + 1); self.assertEqual(b.windows(T0 + 1)["since"], T0 - 60 * DAY)
     def test_duplicate_minutes_are_merged_at_startup(self):
         a = Served(self.path); a.load(now=T0)

@@ -129,7 +129,7 @@ homelab-ntp can message you on Telegram when something goes wrong. It is off unt
 
 | Alert | Fires when |
 |---|---|
-| 🔴 **Time sync lost** | chrony reports "Not synchronised", no source is selected, chrony has fallen back to its local clock (`local stratum 1` makes it claim stratum 1 even with no real source), or the dashboard cannot read chrony at all |
+| 🔴 **Time sync lost** | chrony reports "Not synchronised", no source is selected, chrony has fallen back to its local clock (only possible if your own `chrony.conf` has a `local` directive, which makes chrony claim to be a time source even with no real one; the bundled config has none), or the dashboard cannot read chrony at all |
 | 🔴 **GPS fix lost** | gpsd is not responding, has stopped sending updates, or the receiver has no fix. Only when a GPS device is present (`ALERT_GPS=auto`) |
 | 🔴 **Falseticker: *source*** | chrony excludes a source because its time disagrees with the others (one alert per source, named like in the table, e.g. “Cloudflare (162.159.200.1)”) |
 | 🔴 **Clock offset too large** *(optional)* | the system clock is more than **`ALERT_OFFSET_MS`** milliseconds away from true time, in either direction (default: the dashboard's red limit, `SYNC_BAD_MS`, 100 ms) |
