@@ -7,6 +7,10 @@ def directives(name):
     with open(CONF) as fh: lines = [l.split() for l in fh if l.strip() and not l.lstrip().startswith("#")]
     return [l[1:] for l in lines if l[0].lower() == name]
 
+class Allow(unittest.TestCase):
+    def test_serves_both_ipv4_and_ipv6(self):
+        got = [w[0] for w in directives("allow")]; self.assertIn("0.0.0.0/0", got); self.assertIn("::/0", got)
+
 class RateLimit(unittest.TestCase):
     def test_exactly_one_ratelimit_directive(self): self.assertEqual(len(directives("ratelimit")), 1)
     def test_its_options_are_in_chronys_documented_ranges(self):
