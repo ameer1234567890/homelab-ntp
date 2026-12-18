@@ -59,8 +59,8 @@ class Clients(unittest.TestCase):
     def test_bad_rows_skipped(self):
         c, w = app.parse_clients(rows("10.0.0.1,1,0,6,6,3", "short,1", "10.0.0.2,x,0,6,6,3"))
         self.assertEqual([x["host"] for x in c], ["10.0.0.1"]); self.assertEqual(len(w), 2)
-    def test_limited_to_50(self):
-        c, _ = app.parse_clients(rows(*[f"10.0.0.{i},1,0,6,6,3" for i in range(80)])); self.assertEqual(len(c), 50)
+    def test_every_row_is_kept_ranking_and_limiting_happen_later(self):       # chrony's table order says nothing about traffic
+        c, _ = app.parse_clients(rows(*[f"10.0.0.{i},1,0,6,6,3" for i in range(80)])); self.assertEqual(len(c), 80)
 
 class Helpers(unittest.TestCase):
     def test_ago_secs(self):

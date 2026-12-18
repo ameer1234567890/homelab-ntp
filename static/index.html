@@ -466,6 +466,8 @@ try{const v=+localStorage.getItem('clientPageSize');if([10,25,50,100].includes(v
 $('cps').value=String(cSize);
 $('cps').onchange=()=>{cSize=+$('cps').value;cPage=0;try{localStorage.setItem('clientPageSize',cSize)}catch(e){}renderClients()};
 $('cprev').onclick=()=>{cPage--;renderClients()};$('cnext').onclick=()=>{cPage++;renderClients()};
+function clientCountText(shown,total){   // the server sends the busiest clients only, and how many there are in all
+  if(!shown)return'';return total>shown?`${shown} busiest of ${total}`:shown+' shown'}
 function renderClients(){
   if(editing!==null||!last)return;           // don't clobber the input while typing
   const all=(last.chrony||{}).clients||[];
@@ -473,7 +475,7 @@ function renderClients(){
   const cl=all.slice(cPage*cSize,(cPage+1)*cSize);
   const showPager=all.length>10;$('cpager').hidden=!showPager;
   if(showPager){$('cpinfo').textContent=`${cPage*cSize+1}–${cPage*cSize+cl.length} of ${all.length}`;$('cpnum').textContent=`Page ${cPage+1} of ${pages}`;$('cprev').disabled=cPage<=0;$('cnext').disabled=cPage>=pages-1}
-  $('cn').textContent=all.length?all.length+' shown':'';$('clrAll').hidden=!(all.length||Object.keys(names).length);
+  $('cn').textContent=clientCountText(all.length,(last.chrony||{}).clients_total);$('clrAll').hidden=!(all.length||Object.keys(names).length);
   $('cli').innerHTML=cl.map(x=>{const n=names[x.host];
     return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}" aria-label="${n?'Rename':'Name'} ${esc(x.host)}">✏️</button><button class="edit del" data-h="${esc(x.host)}" title="Delete this client…" aria-label="Delete ${esc(x.host)}">🗑️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null||x.last<0||x.last>=2147483648?'never':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
 }
@@ -496,7 +498,9 @@ async function clientAction(url,body){
   }catch(e){flash('Could not delete: '+e,true);return null}
 }
 function dropLocally(hosts){   // remove rows right away; the next poll confirms
-  if(last&&last.chrony&&last.chrony.clients)last.chrony.clients=hosts?last.chrony.clients.filter(c=>!hosts.includes(c.host)):[];
+  const ch=last&&last.chrony;if(!ch||!ch.clients)return;
+  const before=ch.clients.length;ch.clients=hosts?ch.clients.filter(c=>!hosts.includes(c.host)):[];
+  if(typeof ch.clients_total==='number')ch.clients_total=hosts?Math.max(ch.clients.length,ch.clients_total-(before-ch.clients.length)):0;
 }
 function startDelete(h,cell){
   editing=h;const label=names[h]?`${names[h]} (${h})`:h;
@@ -508,7 +512,7 @@ function startDelete(h,cell){
   cx.onclick=done;cell.onkeydown=e=>{if(e.key==='Escape')done()};
 }
 $('clrAll').onclick=()=>{
-  const n=((last&&last.chrony&&last.chrony.clients)||[]).length;editing='*';$('cnorm').hidden=true;$('cconf').hidden=false;
+  const ch=(last&&last.chrony)||{},n=Math.max((ch.clients||[]).length,ch.clients_total||0);editing='*';$('cnorm').hidden=true;$('cconf').hidden=false;
   $('cconf').innerHTML=`<span>Delete ${n?`all ${n} client${n==1?'':'s'}`:'all clients'} and every saved name?</span><button class="danger">Delete all</button><button>Cancel</button>`;
   const [ok,cx]=$('cconf').querySelectorAll('button');cx.focus();
   const done=()=>{editing=null;$('cconf').hidden=true;$('cconf').innerHTML='';$('cnorm').hidden=false;renderClients()};

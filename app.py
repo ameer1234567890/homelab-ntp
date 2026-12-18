@@ -185,7 +185,14 @@ def parse_clients(rows):
             _need(r, c, 6)
             out.append(dict(host=r[0], ntp=_int(r, 1, c, "NTP requests"), drops=_int(r, 2, c, "NTP drops"), last=ago_secs(r[5])))
         except ParseError as e: warns.append(str(e))
-    return out[:50], warns
+    return out, warns                       # every client chrony lists; busiest() picks which ones to show
+
+CLIENT_LIMIT = 50                           # rows sent to the page; a pool server has thousands of clients
+
+def busiest(clients, limit=CLIENT_LIMIT):
+    """The `limit` busiest clients, busiest first: most requests, then most drops, then most recently heard from, then address
+    (so the order is stable between polls). chrony lists clients in its own table order, which says nothing about traffic."""
+    return sorted(clients, key=lambda c: (-c["ntp"], -c["drops"], c["last"] if c["last"] is not None else float("inf"), c["host"]))[:limit]
 
 def chronyc(*args, numeric=False, original=False):
     """numeric: print IP addresses (-n, no slow reverse DNS). original: print names as written in chrony.conf (-N)."""
@@ -846,7 +853,9 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/status":
             with lock: snap = dict(state)
             ch = decorate_chrony(snap.get("chrony") or {})
-            if "clients" in ch: ch = {**ch, "clients": visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))}
+            if "clients" in ch:      # rank after deletions are applied (counts since deletion), so a deleted client does not take a slot
+                vis = visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))
+                ch = {**ch, "clients": busiest(vis), "clients_total": len(vis)}
             snap["chrony"] = ch
             body = json.dumps({**snap, "now": time.time(), "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION, "sync_thresholds": {"warn_ms": SYNC_WARN_MS, "bad_ms": SYNC_BAD_MS}}).encode()
             return self.send(200, body, "application/json")
