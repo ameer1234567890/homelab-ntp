@@ -211,6 +211,8 @@ Set these under `environment:` in `docker-compose.yml`.
 
 **chrony config.** The image ships a default at `config/chrony.conf`. To use your own, mount it over `/etc/chrony/chrony.conf` (the commented line in the compose file). The compose file's `./chrony-state` volume holds the drift file and client names.
 
+**Rate limiting.** The default config has `ratelimit interval 1 burst 16`. An address that sends more than about one request per 2 seconds on average, or more than 16 in a burst, has up to 75% of the excess dropped; one response in four or so still goes out, so well-behaved clients behind a shared address (carrier-grade NAT, an office) keep working, and clients that start with a burst (`iburst`) are not affected. Dropped requests are counted as **dropped** on the *NTP requests served* card. This reduces traffic from abusive or misconfigured clients; it is not DDoS protection. To tune it, edit `config/chrony.conf` (`interval` is a power of 2 in seconds, so `3` is the chrony default of one per 8 s; `burst` is 1 to 255; `leak` is 1 to 4) or remove the line to turn it off. The number of addresses chrony can track at once is set by `clientloglimit`, which the bundled config leaves at chrony's default.
+
 **Stable device name.** USB serial devices can renumber after a reboot. If that happens, map a stable path instead, e.g. `/dev/serial/by-id/usb-...` (see `ls /dev/serial/by-id/`), and set `GPS_DEVICE` to match.
 
 ## How it works
