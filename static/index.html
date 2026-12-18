@@ -534,6 +534,13 @@ const RANGES={'1h':10000,'6h':30000,'24h':60000};   // how often each range is r
 let range=(()=>{try{const r=localStorage.getItem('range');return r in RANGES?r:'1h'}catch(e){return'1h'}})();
 let H={points:[],interval:10,bucket:10,span:3600,now:0},hLoaded=false,hoverIdx=null,geom=null,hTimer=null;
 const fmtUs=v=>{const a=Math.abs(v);return a>=1000?(v/1000).toFixed(2)+' ms':v.toFixed(a<10?2:1)+' µs'};
+// Round axis ticks: multiples of 1, 2 or 5 times a power of ten, about `n` intervals across [lo,hi]; 0 is always one of them when in range.
+function niceTicks(lo,hi,n=4){
+  const raw=(hi-lo)/n||1,p=Math.pow(10,Math.floor(Math.log10(raw))),f=raw/p,step=(f<=1.5?1:f<=3?2:f<=7?5:10)*p,ticks=[];
+  for(let k=Math.ceil(lo/step-1e-9);k<=Math.floor(hi/step+1e-9);k++)ticks.push(k*step);   // k*step, not repeated addition: no floating-point dust
+  return{step,ticks}}
+const tickUnit=m=>m>=1000?{d:1000,u:' ms'}:{d:1,u:' µs'};      // one unit for the whole axis, chosen by its largest value
+function tickLabel(v,step,unit){const dec=Math.max(0,Math.min(6,-Math.floor(Math.log10(step/unit.d)+1e-9)));return(v===0?'0':(v/unit.d).toFixed(dec))+unit.u}   // only as many decimals as the step needs
 const tfmt=(t,o)=>new Date(t*1000).toLocaleString([],o);
 function markRange(){document.querySelectorAll('#rangeSel button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.r===range)))}
 let hBusy=null;
@@ -588,7 +595,7 @@ function drawOffset(){
   let lo=Math.min(0,...pts.map(p=>p[2])),hi=Math.max(0,...pts.map(p=>p[3]));const pad=(hi-lo||1)*.15;lo-=pad;hi+=pad;
   const X=t=>L+(w-L-R)*(t-x0)/((x1-x0)||1),Y=v=>T+(h-T-B)*(1-(v-lo)/(hi-lo));geom={L,R,T,B,x0,x1,X,w,h};
   x.strokeStyle=css('--line');x.lineWidth=1;x.textAlign='right';
-  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(fmtUs(v),L-6,y+4)}
+  {const nt=niceTicks(lo,hi),u=tickUnit(Math.max(Math.abs(lo),Math.abs(hi)));nt.ticks.forEach(v=>{const y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(tickLabel(v,nt.step,u),L-6,y+4)})}
   // time axis: ticks on round local-time steps
   const step=[60,120,300,600,900,1800,3600,7200,10800,21600,43200].find(v=>(x1-x0)/v<=6)||43200,tzo=new Date(x0*1000).getTimezoneOffset()*60;
   x.textAlign='center';
@@ -693,7 +700,7 @@ function drawSrc(){
   let lo=Math.min(0,...all.map(p=>p[1])),hi=Math.max(0,...all.map(p=>p[1]));const pad=(hi-lo||1)*.15;lo-=pad;hi+=pad;
   const X=t=>L+(w-L-R)*(t-x0)/((x1-x0)||1),Y=v=>T+(h-T-B)*(1-(v-lo)/(hi-lo));sGeom={L,R,x0,x1,X,w,h,list};
   x.strokeStyle=css('--line');x.lineWidth=1;x.textAlign='right';
-  for(let i=0;i<=4;i++){const v=lo+(hi-lo)*i/4,y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(fmtUs(v),L-6,y+4)}
+  {const nt=niceTicks(lo,hi),u=tickUnit(Math.max(Math.abs(lo),Math.abs(hi)));nt.ticks.forEach(v=>{const y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(tickLabel(v,nt.step,u),L-6,y+4)})}
   const step=[60,120,300,600,900,1800,3600,7200,10800,21600,43200].find(v=>(x1-x0)/v<=6)||43200,tzo=new Date(x0*1000).getTimezoneOffset()*60;
   x.textAlign='center';
   for(let t=Math.ceil((x0-tzo)/step)*step+tzo;t<=x1;t+=step){const px=X(t);if(px<L+18||px>w-R-18)continue;
