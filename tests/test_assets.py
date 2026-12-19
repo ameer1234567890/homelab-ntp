@@ -6,7 +6,8 @@ sys.path.insert(0, ROOT)
 import app
 
 class Assets(unittest.TestCase):
-    def read(self, name): return open(os.path.join(app.STATIC, name), "rb").read()
+    def read(self, name):
+        with open(os.path.join(app.STATIC, name), "rb") as fh: return fh.read()
     def test_every_whitelisted_asset_exists_with_matching_format(self):
         for path, (name, ctype) in app.ASSETS.items():
             data = self.read(name); self.assertTrue(data, path)

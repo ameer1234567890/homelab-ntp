@@ -7,7 +7,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import app
 
-PAGE = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+with open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8") as _fh: PAGE = _fh.read()
 
 
 def limits_with(**env):
