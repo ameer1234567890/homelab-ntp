@@ -62,7 +62,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 .tip .mk{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--mute)}.tip .mk.error{background:var(--bad)}.tip .mk.warn{background:var(--warn)}.tip .mk.ok{background:var(--ok)}
 .tip .ev1{white-space:normal;max-width:260px;margin-top:5px}.tip .ev1:first-of-type{margin-top:0}.tip .ev1 b{font-weight:600}
 .tip .tr span,.tip .foot{color:var(--mute)}.tip .foot{margin-top:4px;font-size:11px}
-#schart{width:100%;height:240px;display:block;touch-action:pan-y;cursor:crosshair}
+#schart,#rchart{width:100%;height:240px;display:block;touch-action:pan-y;cursor:crosshair}#rchart{height:200px}
 .tip .tr i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}.tip .tr b.odd{color:var(--warn)}
 .slegend{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .slegend button{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid transparent;background:var(--chip);color:var(--mute);cursor:pointer;font-variant-numeric:tabular-nums}
@@ -162,6 +162,11 @@ footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}f
     <div class="cmsg" id="sOdd" role="status"></div>
     <div class="cmsg" id="sNote">Each point is one measurement: how far that source's clock was from this machine's. A line near zero agrees with the clock; the one far from the rest is the odd one out. Click a name to isolate it. Same range as the chart above.</div>
     <div class="cmsg" id="sScaleNote" hidden>Symmetric log scale: evenly spaced within ±10 µs of zero and logarithmic beyond, so one source far off the others does not flatten the rest. The labelled values are not evenly spaced.</div></div>
+
+  <div class="card c12" id="rateCard"><div class="lbl"><span>NTP request rate</span><span class="cact"><span class="seg sm" id="rSel" role="group" aria-label="Range"><button type="button" data-r="1h">1h</button><button type="button" data-r="6h">6h</button><button type="button" data-r="24h">24h</button><button type="button" data-r="7d">7d</button><button type="button" data-r="30d">30d</button></span></span></div>
+    <div class="chartwrap"><canvas id="rchart" role="img" aria-label="NTP requests per second over time"></canvas><div class="tip" id="rtip" hidden></div></div>
+    <div class="legend" id="rLegend"><span><i style="background:#2563eb"></i>requests/s</span><span><i style="background:#e11d48"></i>dropped/s</span><span id="rLimitKey" hidden><i style="background:var(--mute)"></i>spike alert limit</span></div>
+    <div class="cmsg" id="rNote"></div></div>
 
   <div class="card c4" id="gpsCard"><div class="lbl">GPS <span id="fix"></span></div>
     <div class="kv" id="gps"></div>
@@ -450,7 +455,7 @@ function renderAlerts(al){
   if(!al.configured){b.className='pill';b.innerHTML='🔕<span class="pt"> alerts off</span>';b.title='Telegram alerts are off. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to enable them (see the README).';return}
   const act=al.active||[];b.className='pill'+(act.length?' alarm':'');
   b.innerHTML='🔔<span class="pt"> Telegram</span>'+(act.length?` · <b>${act.length}<span class="pt"> active</span></b>`:'')+(al.last_error?' <span style="color:var(--bad)">⚠<span class="pt"> send failing</span></span>':'');
-  const lim=al.limits||{},rule=m=>m==='offset'&&lim.offset_ms?`offset beyond ±${msText(lim.offset_ms)}`:m==='sats'&&lim.min_sats?`satellites used below ${lim.min_sats}`:m;
+  const lim=al.limits||{},rule=m=>m==='offset'&&lim.offset_ms?`offset beyond ±${msText(lim.offset_ms)}`:m==='sats'&&lim.min_sats?`satellites used below ${lim.min_sats}`:m==='spike'&&lim.spike_factor?`request rate above ${lim.spike_factor}× usual`:m;
   b.title=['Telegram alerts on. Watching: '+(al.monitoring||[]).map(rule).join(', ')+'.',
     al.grace_left>0?`Startup grace: no alerts for another ${span(al.grace_left)}.`:'',
     ...act.map(a=>`ACTIVE since ${new Date(a.since*1000).toLocaleTimeString()}: ${a.title}. ${localTimes(a.detail,a.since)}`),
@@ -596,7 +601,7 @@ function openEvent(e){   // jump to the event in the Events panel, expanded (cle
   const el=document.querySelector(`#evl details[data-id="${e.id}"]`);
   if(el)el.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
 }
-function draw(){drawOffset();drawSrc()}
+function draw(){drawOffset();drawSrc();drawRate()}
 function drawOffset(){
   const cv=$('chart'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
   cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
@@ -761,6 +766,64 @@ scEl.addEventListener('pointermove',e=>{
   if(v!==sHover){sHover=v;drawSrc()}});
 scEl.addEventListener('pointerleave',()=>{if(sHover!=null){sHover=null;drawSrc()}});
 
+// ---- NTP request rate over time (from the persistent request counter), with the spike alert's limit ----
+const RATE_SPAN={'1h':3600,'6h':21600,'24h':86400,'7d':604800,'30d':2592000};
+let RR={points:[],span:86400,now:0,alert:null,recent:null,recent_s:300},rrLoaded=false,rHover=null,rGeom=null,rBusy=null,rTimer=null,
+    rRange=(()=>{try{const r=localStorage.getItem('rateRange');return r in RATE_SPAN?r:'24h'}catch(e){return'24h'}})();
+function fmtRate(v){return v>=100?Math.round(v).toLocaleString():v>=10?v.toFixed(1):v>=0.01?v.toFixed(2):v>0?'<0.01':'0'}   // requests per second, short
+function rateTickLabel(v,step){   // round ticks: only the decimals the step needs, and k for thousands
+  if(v===0)return'0';if(step>=1000)return(v/1000)+'k';   // by the axis, so its labels agree: 5k, 10k, 15k (not 5000, 10k)
+  const dec=Math.max(0,Math.min(6,-Math.floor(Math.log10(step)+1e-9)));return v.toFixed(dec)}
+function markRate(){document.querySelectorAll('#rSel button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.r===rRange))}
+async function loadRate(){
+  const want=rRange;if(rBusy===want)return;rBusy=want;
+  try{const r=await fetch('/api/request-rate?range='+want,{cache:'no-store'});if(!r.ok)throw new Error(r.status);const d=await r.json();if(want===rRange){RR=d;rrLoaded=true}}
+  catch(e){}finally{if(rBusy===want)rBusy=null}
+  drawRate();
+}
+function drawRate(){
+  const cv=$('rchart'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+  cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
+  const pts=RR.points||[],al=RR.alert,tip=$('rtip');rGeom=null;x.font='11px system-ui';x.fillStyle=css('--mute');
+  $('rLimitKey').hidden=!(al&&al.threshold!=null);
+  $('rNote').textContent=al?(al.usual==null?`Spike alert on (fires at ${al.factor}× the usual rate and at least ${fmtRate(al.min_rps)} req/s), but it is still learning what is usual: it needs about an hour of data.`
+      :`Spike alert on: fires when the last ${Math.round((RR.recent_s||300)/60)} minutes average at least ${al.factor}× the usual ${fmtRate(al.usual)} req/s (median minute of the previous day), and at least ${fmtRate(al.min_rps)} req/s. Now: ${fmtRate(RR.recent||0)} req/s.`)
+    :'Spike alert is off. Set ALERT_SPIKE_FACTOR (for example 3) to be told when the request rate jumps to that many times its usual level.';
+  if(pts.length<2){x.textAlign='left';x.fillText(rrLoaded?'Collecting samples…':'Loading…',12,24);tip.hidden=true;return}
+  const L=62,R=10,T=10,B=24,x1=RR.now||pts[pts.length-1][0],x0=Math.max(x1-RR.span,pts[0][0]);
+  let hi=Math.max(...pts.map(p=>p[1]),...pts.map(p=>p[2]));const limit=al&&al.threshold!=null&&al.threshold<=Math.max(hi,0.01)*4?al.threshold:null;   // far above the data: not drawn, it would flatten it
+  if(limit!=null)hi=Math.max(hi,limit);hi=(hi||1)*1.12;
+  const X=t=>L+(w-L-R)*(t-x0)/((x1-x0)||1),Y=v=>T+(h-T-B)*(1-v/hi);rGeom={L,R,x0,x1,X,w,h};
+  x.strokeStyle=css('--line');x.lineWidth=1;x.textAlign='right';
+  {const nt=niceTicks(0,hi);nt.ticks.forEach(v=>{const y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(rateTickLabel(v,nt.step),L-6,y+4)})}
+  const span=x1-x0,step=[60,120,300,600,900,1800,3600,7200,10800,21600,43200,86400,172800,432000].find(v=>span/v<=6)||432000,tzo=new Date(x0*1000).getTimezoneOffset()*60;
+  x.textAlign='center';
+  for(let t=Math.ceil((x0-tzo)/step)*step+tzo;t<=x1;t+=step){const px=X(t);if(px<L+18||px>w-R-18)continue;
+    x.beginPath();x.moveTo(px,T);x.lineTo(px,h-B);x.stroke();x.fillText(tfmt(t,step>=86400?{month:'short',day:'numeric'}:{hour:'2-digit',minute:'2-digit'}),px,h-6)}
+  x.save();x.beginPath();x.rect(L,0,w-L-R,h-B+1);x.clip();
+  const gap=(RR.bucket||60)*2.5,line=(i,col,wd,fill)=>{let open=false,prev=null;x.strokeStyle=col;x.lineWidth=wd;x.lineJoin='round';
+    pts.forEach(p=>{if(prev&&p[0]-prev[0]>gap){if(open)x.stroke();open=false}if(!open){x.beginPath();x.moveTo(X(p[0]),Y(p[i]));open=true}else x.lineTo(X(p[0]),Y(p[i]));prev=p});if(open)x.stroke()};
+  x.beginPath();x.moveTo(X(pts[0][0]),Y(0));pts.forEach(p=>x.lineTo(X(p[0]),Y(p[1])));x.lineTo(X(pts[pts.length-1][0]),Y(0));x.closePath();x.globalAlpha=.12;x.fillStyle='#2563eb';x.fill();x.globalAlpha=1;
+  line(1,'#2563eb',1.6);line(2,'#e11d48',1.2);
+  if(limit!=null){x.setLineDash([5,4]);x.strokeStyle=css('--mute');x.lineWidth=1.2;x.beginPath();x.moveTo(L,Y(limit));x.lineTo(w-R,Y(limit));x.stroke();x.setLineDash([])}
+  x.restore();
+  if(rHover!=null){const t=x0+(rHover-L)/(w-L-R)*(x1-x0);let b=pts[0];pts.forEach(p=>{if(Math.abs(p[0]-t)<Math.abs(b[0]-t))b=p});
+    x.strokeStyle=css('--mute');x.lineWidth=1;x.setLineDash([3,3]);x.beginPath();x.moveTo(X(b[0]),T);x.lineTo(X(b[0]),h-B);x.stroke();x.setLineDash([]);
+    x.beginPath();x.arc(X(b[0]),Y(b[1]),4,0,7);x.fillStyle=css('--card');x.fill();x.strokeStyle='#2563eb';x.lineWidth=2;x.stroke();
+    const half=(RR.bucket||60)/2;
+    tip.innerHTML=`<div class="tt">${tfmt(b[0],RR.span>172800?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit',second:(RR.bucket||60)<60?'2-digit':undefined})}</div>`
+      +`<div class="tr"><span><i style="background:#2563eb"></i>Requests</span><b>${fmtRate(b[1])}/s</b></div><div class="tr"><span><i style="background:#e11d48"></i>Dropped</span><b>${fmtRate(b[2])}/s</b></div>`
+      +((RR.bucket||60)>60?`<div class="foot">average over ${Math.round((RR.bucket||60)/60)} min</div>`:'');
+    tip.hidden=false;const tw=tip.offsetWidth,px=X(b[0]);let left=px+14;if(left+tw>w-4)left=px-14-tw;tip.style.left=Math.max(4,left)+'px';tip.style.top='10px';
+  }else tip.hidden=true;
+}
+const rcEl=$('rchart');
+rcEl.addEventListener('pointermove',e=>{if(!rGeom)return;const mx=e.clientX-rcEl.getBoundingClientRect().left,v=mx>=rGeom.L&&mx<=rGeom.w-rGeom.R?mx:null;if(v!==rHover){rHover=v;drawRate()}});
+rcEl.addEventListener('pointerleave',()=>{if(rHover!=null){rHover=null;drawRate()}});
+$('rSel').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.dataset.r===rRange)return;
+  rRange=b.dataset.r;try{localStorage.setItem('rateRange',rRange)}catch(err){}markRate();rrLoaded=false;RR={...RR,points:[]};rHover=null;drawRate();loadRate()});
+markRate();
+
 function applyStatus(){
   const d=status,now=srvNow();let msg='',pill=['ok','live'];stale=false;
   if(connErr){msg=`Can't reach the dashboard backend (${connErr}). Retrying…`;pill=['bad','offline'];stale=true}
@@ -798,8 +861,8 @@ function renderClock(){
   const t=srvNow();
   el.textContent=tfmt(t,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZoneName:'short'});
   el.title='UTC '+new Date(t*1000).toISOString().replace(/\.\d+Z$/,'Z')+'\nThe clock of the machine running homelab-ntp (the time it serves), not this browser\'s clock'}
-function stopPolling(){clearInterval(tTimer);clearInterval(hTimer);clearInterval(cTimer);tTimer=hTimer=cTimer=null}
-function startPolling(){stopPolling();tick();loadHistory();tTimer=setInterval(tick,2000);scheduleHistory();cTimer=setInterval(renderClock,1000)}
+function stopPolling(){clearInterval(tTimer);clearInterval(hTimer);clearInterval(cTimer);clearInterval(rTimer);tTimer=hTimer=cTimer=rTimer=null}
+function startPolling(){stopPolling();tick();loadHistory();tTimer=setInterval(tick,2000);scheduleHistory();cTimer=setInterval(renderClock,1000);loadRate();rTimer=setInterval(loadRate,30000)}
 document.addEventListener('visibilitychange',()=>document.hidden?stopPolling():startPolling());
 markRange();
 if(!document.hidden)startPolling();   // opened in a background tab: wait until it is actually shown

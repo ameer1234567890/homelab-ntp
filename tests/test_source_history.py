@@ -173,7 +173,7 @@ class Page(unittest.TestCase):
     with open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8") as _fh: html = _fh.read()
     def test_markup_and_handlers_exist(self):
         for needle in ('id="schart"', 'id="stip"', 'id="slegend"', "/api/source-history?range=", "function drawSrc(", "function oddOneOut("): self.assertIn(needle, self.html)
-    def test_the_offset_chart_still_redraws_itself_on_hover(self): self.assertIn("function drawOffset(", self.html); self.assertRegex(self.html, r"function draw\(\)\{drawOffset\(\);drawSrc\(\)\}")
+    def test_the_offset_chart_still_redraws_itself_on_hover(self): self.assertIn("function drawOffset(", self.html); self.assertRegex(self.html, r"function draw\(\)\{drawOffset\(\);drawSrc\(\);drawRate\(\)\}")
     @unittest.skipUnless(shutil.which("node"), "node is not installed: the page's odd-one-out logic is not run")
     def test_odd_one_out_logic(self):
         med = re.search(r"const median=.*", self.html).group(0)

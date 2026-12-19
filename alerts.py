@@ -46,6 +46,11 @@ def fmt_limit(s):
     return f"{ms * 1000:g} µs"
 
 
+def fmt_rate(v):
+    """Requests per second as short text: 1,234 req/s, 48.2 req/s, 0.42 req/s."""
+    return f"{v:,.0f} req/s" if v >= 100 else f"{v:.1f} req/s" if v >= 10 else f"{v:.2f} req/s"
+
+
 def fmt_dur(sec):
     sec = int(max(0, sec))
     if sec < 60: return f"{sec}s"
@@ -57,7 +62,9 @@ def fmt_dur(sec):
 DEFAULT_OFFSET_LIMIT = 0.1     # seconds: the 'offset' rule fires when the system clock is further than this from true time
 DEFAULT_MIN_SATS = 4           # the 'sats' rule fires when fewer satellites than this are used in the fix (4 is what a 3D fix needs)
 GPS_MAX_AGE = 15               # seconds without a GPS update before the data is called stale
-RULES = ("sync", "gps", "falseticker", "offset", "sats")
+DEFAULT_SPIKE_FACTOR = 3.0     # the 'spike' rule fires when the recent request rate is this many times the usual rate...
+DEFAULT_SPIKE_MIN_RPS = 5.0    # ...and at least this many requests per second (a jump from 0.1 to 0.5 req/s is not worth a message)
+RULES = ("sync", "gps", "falseticker", "offset", "sats", "spike")
 LOCAL_REFIDS = ("7F7F",)   # chrony's `local` directive reports refid 7F7F0101: time comes from the free-running local clock
 
 
@@ -142,6 +149,12 @@ def _describe(snap, key, now):
         gs = next((s for s in sources if s.get("name") == "GPS" or s.get("display") == "GPS"), None)
         if gs: lines.append("chrony sees it as: " + _src_line(gs))
         if t: lines.append(_ref_line(t).replace("Reference:", "chrony is using:", 1))
+    elif cat == "spike":
+        r = snap.get("rate") or {}
+        if r.get("recent") is not None:
+            lines.append(f"Last {fmt_dur(r.get('recent_s', 300))}: {fmt_rate(r['recent'])} on average, busiest minute {fmt_rate(r.get('peak', 0))}")
+            if r.get("usual") is not None: lines.append(f"Usual: {fmt_rate(r['usual'])} (median minute over the previous {fmt_dur(r.get('baseline_s', 86400))})")
+            lines.append(f"{fmt_rate(r['drops'])} of it was dropped (rate limiting or a full client table)" if r.get("drops") else "None of it was dropped")
     elif cat == "falseticker":
         label = key.partition(":")[2]
         s = next((s for s in sources if _label(s) == label), None)
@@ -154,9 +167,10 @@ def _describe(snap, key, now):
 
 def evaluate(snap, monitored, gps_expected, limits=None):
     """-> (conditions, info, evaluated) or None when there is nothing to judge yet.
-    conditions: {key: problem text or None}; keys are 'sync', 'gps', 'offset', 'sats', 'falseticker:<source>'.
+    conditions: {key: problem text or None}; keys are 'sync', 'gps', 'offset', 'sats', 'spike', 'falseticker:<source>'.
     evaluated: categories that were actually judged this time; the rest must be left untouched.
-    limits: {'offset_s': seconds, 'min_sats': count} for the 'offset' and 'sats' rules (defaults above)."""
+    limits: {'offset_s': seconds, 'min_sats': count, 'spike_factor': times, 'spike_min_rps': requests/s} for the optional rules (defaults above).
+    snap['rate'] (Served.rate_summary(), plus 'was_active' while the spike alert is raised) is what the 'spike' rule judges."""
     limits = limits or {}
     ch, error = snap.get("chrony") or {}, snap.get("error")
     t = ch.get("tracking")
@@ -186,6 +200,19 @@ def evaluate(snap, monitored, gps_expected, limits=None):
             conds["sats"] = f"only {used} of {seen} satellites used in the fix (minimum {lo})" if used < lo else None
             info["sats"] = f"{used} of {seen} satellites used (minimum {lo})."
             evaluated.add("sats")
+    if "spike" in monitored:
+        r = snap.get("rate") or {}
+        if r.get("recent") is not None and r.get("usual") is not None:      # no 'usual' yet = still learning what is normal: not judged
+            factor, floor = limits.get("spike_factor", DEFAULT_SPIKE_FACTOR), limits.get("spike_min_rps", DEFAULT_SPIKE_MIN_RPS)
+            rec, usual = r["recent"], r["usual"]
+            # Once raised it holds until the rate is back to less than half way between usual and the trigger, so a rate hovering around
+            # the limit does not raise and clear the alert again and again.
+            need = 1 + (factor - 1) / 2 if r.get("was_active") else factor
+            spike = rec >= floor and rec >= need * usual
+            conds["spike"] = (f"request rate {fmt_rate(rec)} over the last {fmt_dur(r.get('recent_s', 300))} is "
+                              f"{rec / usual:.1f}× the usual {fmt_rate(usual)} (limit {factor:g}×, at least {fmt_rate(floor)})") if spike else None
+            info["spike"] = f"Request rate {fmt_rate(rec)}, usual {fmt_rate(usual)} (limit {factor:g}× and {fmt_rate(floor)})."
+            evaluated.add("spike")
     if "falseticker" in monitored:
         evaluated.add("falseticker")
         for s in sources:
@@ -201,6 +228,7 @@ def _titles(key):
     cat, _, arg = key.partition(":")
     return {"sync": ("Time sync lost", "Time sync restored"), "gps": ("GPS fix lost", "GPS fix restored"),
             "offset": ("Clock offset too large", "Clock offset back within limit"), "sats": ("Few GPS satellites", "GPS satellites back to normal"),
+            "spike": ("NTP request spike", "NTP request rate back to normal"),
             "falseticker": (f"Falseticker: {arg}", f"Source agrees again: {arg}")}.get(cat, (key, key))
 
 

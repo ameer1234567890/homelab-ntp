@@ -136,6 +136,47 @@ class Served:
             return acc
 
     # ---------------------------------------------------------------- saving
+    # ---------------------------------------------------------------- request rate
+    def rate_series(self, span, max_points=240, now=None):
+        """Request rate over the last `span` seconds: {bucket: seconds per point, points: [[t, requests/s, dropped/s], ...]}, oldest
+        first, `t` the middle of the time each point covers. Minutes in which nothing was counted count as zero. At most `max_points`
+        points: longer spans are averaged over whole minutes. The minute in progress is left out until it has 20 s of data, and then
+        counts for the seconds that have passed, so the newest point is not artificially low."""
+        now = self.now() if now is None else now
+        cur = int(now // 60)
+        step = max(1, math.ceil(span / 60 / max_points))              # minutes per point
+        last = cur if now - cur * 60 >= 20 else cur - 1
+        first = last - math.ceil(span / 60) + 1                        # a full `span` of whole minutes ending at the last one included
+        acc = {}                                                       # bucket -> [requests, drops, seconds covered, first minute, last minute]
+        with self.lock:
+            for m in range(first, last + 1):
+                v = self.buckets.get(m) or (0, 0, 0)
+                a = acc.setdefault(m // step, [0, 0, 0.0, m, m])
+                a[0] += v[0]; a[1] += v[1]; a[2] += (now - m * 60) if m == cur else 60; a[4] = m
+        pts = []
+        for k in sorted(acc):
+            n, d, secs, m0, m1 = acc[k]
+            pts.append([round((m0 * 60 + m1 * 60 + (now - m1 * 60 if m1 == cur else 60)) / 2, 1), round(n / secs, 4), round(d / secs, 4)])
+        return dict(bucket=step * 60, points=pts)
+
+    def rate_summary(self, now=None, recent=300, baseline=86400, min_minutes=60):
+        """What the request-spike alert judges. `recent`: the average rate over the last `recent` seconds of whole minutes (the
+        minute in progress is not included). `usual`: the median per-minute rate over the `baseline` seconds before that. Only minutes
+        in which something was counted take part in the median, because a minute with no change may just be one in which the app was
+        not running; `usual` is None while fewer than `min_minutes` such minutes exist (still learning what is normal).
+        -> {recent, drops, peak, usual, minutes, recent_s, baseline_s} (rates in requests per second; None where there is no data)."""
+        now = self.now() if now is None else now
+        cur, rm, bm = int(now // 60), max(1, recent // 60), max(1, baseline // 60)
+        with self.lock:
+            rec = [self.buckets.get(m) or (0, 0, 0) for m in range(cur - rm, cur)]
+            base = [self.buckets[m][0] / 60 for m in range(cur - rm - bm, cur - rm) if m in self.buckets]
+        usual = None
+        if len(base) >= min_minutes:
+            base.sort(); mid = len(base) // 2
+            usual = base[mid] if len(base) % 2 else (base[mid - 1] + base[mid]) / 2
+        return dict(recent=sum(v[0] for v in rec) / (rm * 60), drops=sum(v[1] for v in rec) / (rm * 60), peak=max(v[0] for v in rec) / 60,
+                    usual=usual, minutes=len(base), recent_s=rm * 60, baseline_s=bm * 60)
+
     def flush(self, now=None):
         with self.lock: self._flush(self.now() if now is None else now)
 

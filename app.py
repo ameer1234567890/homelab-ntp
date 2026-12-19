@@ -387,6 +387,15 @@ def visible_clients(clients, srv_now):
 def _env_num(name, default, lo=1):
     try: return max(lo, int(float(os.environ.get(name, default))))
     except ValueError: return default
+def _env_float(name, default, lo):
+    """A finite number of at least `lo` from the environment; the default (and a log line) if it is blank or not one."""
+    raw = os.environ.get(name, "").strip()
+    if not raw: return default
+    try: v = float(raw)
+    except ValueError: v = float("nan")
+    if not math.isfinite(v) or v < lo:
+        log(f"{name}={raw!r} is not a number of at least {lo:g}; using {default:g}"); return default
+    return v
 HISTORY_INTERVAL = _env_num("HISTORY_INTERVAL", 10)               # seconds per stored sample
 HISTORY_PERSIST = os.environ.get("HISTORY_PERSIST", "1") != "0"
 HIST_RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600}
@@ -541,16 +550,19 @@ def record(level, kind, title, detail="", key=None):
     except Exception as e: log(f"events: {e!r}")
 
 # ---- Telegram alerts (see alerts.py) ----
-# The two optional rules have a limit each. Setting a limit is also how you switch its rule on, unless ALERT_ON is given, which then rules alone.
+# The three optional rules have a limit each. Setting a limit is also how you switch its rule on, unless ALERT_ON is given, which then rules alone.
 ALERT_OFFSET_MS = _env_ms("ALERT_OFFSET_MS", SYNC_BAD_MS)           # 'offset': clock further than this (ms) from true time; unset = the dashboard's red limit
 ALERT_MIN_SATS = _env_num("ALERT_MIN_SATS", alerts.DEFAULT_MIN_SATS, 1)   # 'sats': fewer satellites than this used in the fix
 if os.environ.get("ALERT_MIN_SATS", "").strip() and not re.fullmatch(r"\d+(\.0*)?", os.environ["ALERT_MIN_SATS"].strip()):
     log(f"ALERT_MIN_SATS={os.environ['ALERT_MIN_SATS']!r} is not a whole number; using {ALERT_MIN_SATS}")
-_limit_set = {"offset": bool(os.environ.get("ALERT_OFFSET_MS", "").strip()), "sats": bool(os.environ.get("ALERT_MIN_SATS", "").strip())}
+ALERT_SPIKE_FACTOR = _env_float("ALERT_SPIKE_FACTOR", alerts.DEFAULT_SPIKE_FACTOR, 1.1)      # 'spike': request rate this many times the usual rate...
+ALERT_SPIKE_MIN_RPS = _env_float("ALERT_SPIKE_MIN_RPS", alerts.DEFAULT_SPIKE_MIN_RPS, 0)    # ...and at least this many requests per second
+_limit_set = {"offset": bool(os.environ.get("ALERT_OFFSET_MS", "").strip()), "sats": bool(os.environ.get("ALERT_MIN_SATS", "").strip()),
+              "spike": bool(os.environ.get("ALERT_SPIKE_FACTOR", "").strip())}
 if "ALERT_ON" in os.environ:
     ALERT_ON = {x.strip().lower() for x in os.environ["ALERT_ON"].split(",") if x.strip()}
     for _x in sorted(ALERT_ON - set(alerts.RULES)): log(f"ALERT_ON: unknown alert type {_x!r} ignored (known: {', '.join(alerts.RULES)})")
-    for _r, _v in (("offset", "ALERT_OFFSET_MS"), ("sats", "ALERT_MIN_SATS")):
+    for _r, _v in (("offset", "ALERT_OFFSET_MS"), ("sats", "ALERT_MIN_SATS"), ("spike", "ALERT_SPIKE_FACTOR")):
         if _limit_set[_r] and _r not in ALERT_ON: log(f"{_v} is set but {_r!r} is not in ALERT_ON, so that alert is off")
 else:
     ALERT_ON = {"sync", "gps", "falseticker"} | {r for r, on in _limit_set.items() if on}
@@ -574,14 +586,16 @@ def alert_tick():
     try:
         with lock: snap = dict(state)
         snap["chrony"] = decorate_chrony(snap.get("chrony") or {})
-        res = alerts.evaluate(snap, ALERT_ON, GPS_EXPECTED, limits={"offset_s": ALERT_OFFSET_MS / 1000, "min_sats": ALERT_MIN_SATS})
+        if "spike" in ALERT_ON: snap["rate"] = {**SERVED.rate_summary(), "was_active": any(a["key"] == "spike" for a in ALERTS.active())}
+        res = alerts.evaluate(snap, ALERT_ON, GPS_EXPECTED, limits={"offset_s": ALERT_OFFSET_MS / 1000, "min_sats": ALERT_MIN_SATS,
+                                                                    "spike_factor": ALERT_SPIKE_FACTOR, "spike_min_rps": ALERT_SPIKE_MIN_RPS})
         if res: ALERTS.update(*res, context={k: alerts.describe(snap, k) for k, v in res[0].items() if v})
     except Exception as e: log(f"alerts: evaluation failed: {e!r}")
 
 def alert_status():
     on = TELEGRAM.configured
     return dict(configured=on, monitoring=[c for c in alerts.RULES if c in ALERT_ON and (c not in ("gps", "sats") or GPS_EXPECTED)],
-                limits={"offset_ms": ALERT_OFFSET_MS, "min_sats": ALERT_MIN_SATS},
+                limits={"offset_ms": ALERT_OFFSET_MS, "min_sats": ALERT_MIN_SATS, "spike_factor": ALERT_SPIKE_FACTOR, "spike_min_rps": ALERT_SPIKE_MIN_RPS},
                 active=ALERTS.active(), last_sent=TELEGRAM.last_sent, last_error=TELEGRAM.last_error,
                 queued=TELEGRAM.q.qsize(), grace_left=max(0, int(ALERTS.grace - (time.time() - ALERTS.t0))) if on else 0)
 
@@ -683,12 +697,27 @@ def seed_demo_events(ev, now=None):
     flapping()
     for ago_s, level, kind, title, detail in [e for e in entries if e[0] <= 2 * 3600]: ev.add(level, kind, title, detail, t=now - ago_s)
 
+RATE_RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600, "7d": 7 * 24 * 3600, "30d": 30 * 24 * 3600}
+
+def request_rate_payload(span, now=None):
+    """Request rate over time for the chart, and what the spike alert is doing about it (`alert` is None while that rule is off): the
+    usual rate it compares with, and the rate above which it fires, so the chart can draw the limit."""
+    out = SERVED.rate_series(span, now=now)
+    sm = SERVED.rate_summary(now=now)
+    out.update(span=span, now=round(now or time.time(), 1), recent=sm["recent"], recent_s=sm["recent_s"], alert=None)
+    if "spike" in ALERT_ON:
+        usual = sm["usual"]
+        out["alert"] = dict(factor=ALERT_SPIKE_FACTOR, min_rps=ALERT_SPIKE_MIN_RPS, usual=usual, baseline_s=sm["baseline_s"],
+                            threshold=None if usual is None else max(ALERT_SPIKE_MIN_RPS, ALERT_SPIKE_FACTOR * usual))
+    return out
+
 def seed_demo_served(sv, now=None):
-    """Believable request counts: minute by minute for the last 25 hours, then one entry per hour back 40 days (some of it beyond the retained 30)."""
+    """Believable request counts: minute by minute for the last 8 days (so the rate chart is smooth up to 7 d), then one entry per hour back 40 days (some of it beyond the retained 30)."""
     now = now or time.time()
     def rate(t): return 40 + 25 * math.sin(t / 86400 * 2 * math.pi)       # requests per minute, busier at some hours
-    for k in range(25 * 60): sv.add(ntp=int(rate(now - k * 60) + random.randint(-5, 5)), drops=1 if k % 97 == 0 else 0, nke=1 if k % 211 == 0 else 0, now=now - k * 60)
-    for h in range(25, 40 * 24): sv.add(ntp=int(rate(now - h * 3600) * 60), drops=h % 5, nke=h % 3, now=now - h * 3600)
+    def burst(k): return 6 if 150 <= k < 158 else 1                          # a short spike, about two and a half hours ago
+    for k in range(8 * 24 * 60): sv.add(ntp=int((rate(now - k * 60) + random.randint(-5, 5)) * burst(k)), drops=1 if k % 97 == 0 else 0, nke=1 if k % 211 == 0 else 0, now=now - k * 60)
+    for h in range(8 * 24, 40 * 24): sv.add(ntp=int(rate(now - h * 3600) * 60), drops=h % 5, nke=h % 3, now=now - h * 3600)
     sv._fold(now)
 
 def seed_demo_history(h, now=None):
@@ -867,6 +896,10 @@ class H(BaseHTTPRequestHandler):
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]
             if r not in HIST_RANGES: return self.send(400, json.dumps({"error": "range must be one of: " + ", ".join(HIST_RANGES)}).encode(), "application/json")
             return self.send(200, json.dumps(clean(source_history_payload(HIST_RANGES[r]))).encode(), "application/json")
+        if p == "/api/request-rate":
+            r = parse_qs(urlparse(self.path).query).get("range", ["24h"])[0]
+            if r not in RATE_RANGES: return self.send(400, json.dumps({"error": "range must be one of: " + ", ".join(RATE_RANGES)}).encode(), "application/json")
+            return self.send(200, json.dumps(clean(request_rate_payload(RATE_RANGES[r]))).encode(), "application/json")
         if p == "/api/events":
             q = parse_qs(urlparse(self.path).query)
             try: limit = max(1, min(int(q.get("limit", ["200"])[0]), 1000))
