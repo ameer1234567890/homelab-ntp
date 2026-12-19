@@ -52,16 +52,6 @@ class ServerStats(unittest.TestCase):
     def test_short(self):
         with self.assertRaisesRegex(ParseError, "expected at least 4"): app.parse_serverstats(rows("1,2"))
 
-class Clients(unittest.TestCase):
-    def test_ok_and_never(self):
-        c, w = app.parse_clients(rows("192.168.1.20,100,0,6,6,31,0,0,-,4294967295", "192.168.1.31,5,0,6,6,4294967295,0,0,-,4294967295"))
-        self.assertEqual((c[0]["last"], c[1]["last"], w), (31, None, []))
-    def test_bad_rows_skipped(self):
-        c, w = app.parse_clients(rows("10.0.0.1,1,0,6,6,3", "short,1", "10.0.0.2,x,0,6,6,3"))
-        self.assertEqual([x["host"] for x in c], ["10.0.0.1"]); self.assertEqual(len(w), 2)
-    def test_every_row_is_kept_ranking_and_limiting_happen_later(self):       # chrony's table order says nothing about traffic
-        c, _ = app.parse_clients(rows(*[f"10.0.0.{i},1,0,6,6,3" for i in range(80)])); self.assertEqual(len(c), 80)
-
 class Helpers(unittest.TestCase):
     def test_ago_secs(self):
         for v, want in (("31", 31), ("0", 0), ("-1", None), ("4294967295", None), ("", None), ("x", None), (None, None)):
@@ -85,12 +75,12 @@ def fake_chronyc(cmds):
 class ReadChrony(unittest.TestCase):
     fake = staticmethod(fake_chronyc)
     def test_optional_commands_degrade_to_warnings(self):
-        with self.fake({"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0"], "serverstats": RuntimeError("chronyc serverstats failed: 507 Not authorised"), "clients": ["bad"], "sourcestats": [], "activity": ["1,0,0,0,0"]}):
+        with self.fake({"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0"], "serverstats": RuntimeError("chronyc serverstats failed: 507 Not authorised"), "sourcestats": RuntimeError("chronyc sourcestats failed: 507 Not authorised"), "activity": ["1,0,0,0,0"]}):
             out = app.read_chrony()
-        self.assertEqual(out["tracking"]["stratum"], 1); self.assertEqual(out["server"], {}); self.assertEqual(out["clients"], [])
+        self.assertEqual(out["tracking"]["stratum"], 1); self.assertEqual(out["server"], {}); self.assertIsNone(out["sources"][0]["stats"])
         self.assertEqual(len(out["warnings"]), 2)
     def test_essential_failure_aborts(self):
-        with self.fake({"tracking": ["a,b"], "sources": [], "serverstats": [], "clients": [], "sourcestats": [], "activity": []}), self.assertRaises(ParseError): app.read_chrony()
+        with self.fake({"tracking": ["a,b"], "sources": [], "serverstats": [], "sourcestats": [], "activity": []}), self.assertRaises(ParseError): app.read_chrony()
 
 class Poller(unittest.TestCase):
     def setUp(self):
@@ -165,7 +155,7 @@ class Activity(unittest.TestCase):
 class ReadChronyExtras(unittest.TestCase):
     fake = staticmethod(fake_chronyc)
     BASE = {"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0", "^,+,time.google.com,1,6,377,4,0,0,0", "^,?,new.example,2,6,0,4294967295,0,0,0"],
-            "serverstats": ["1,0,0,0"], "clients": []}
+            "serverstats": ["1,0,0,0"]}
     def test_stats_joined_by_name_and_missing_is_none(self):
         cmds = {**self.BASE, "sourcestats": ["GPS,30,12,480,0.004,0.021,0,0.000095"], "activity": ["2,0,0,0,1"]}
         with self.fake(cmds): out = app.read_chrony()

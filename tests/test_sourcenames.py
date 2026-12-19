@@ -88,10 +88,9 @@ def csv(*lines): return list(lines)
 class AppBase(unittest.TestCase):
     def setUp(self):
         d = tempfile.mkdtemp()
-        for name, fname in (("NAMES_FILE", "n.json"), ("BASELINES_FILE", "b.json"), ("SOURCE_NAMES_FILE", "s.json")):
-            mock.patch.object(app, name, os.path.join(d, fname)).start()
+        mock.patch.object(app, "SOURCE_NAMES_FILE", os.path.join(d, "s.json")).start()
         mock.patch.object(app, "DEMO", False).start(); mock.patch.object(app, "log").start()
-        for dct in (app.names, app.baselines, app.source_names, app.HOST_CACHE): dct.clear()
+        for dct in (app.source_names, app.HOST_CACHE): dct.clear()
         app.HOSTS_AT[0] = app.HOSTS_BACKOFF[0] = 0.0
     def tearDown(self): mock.patch.stopall()
     def saved(self, f):
@@ -176,14 +175,10 @@ class Store(AppBase):
     def test_survives_restart_via_loader(self):
         app.set_source_name("192.168.1.1", "Router"); self.assertEqual(app._load_dict(app.SOURCE_NAMES_FILE, app._valid_name), {"192.168.1.1": "Router"})
     def test_rolls_back_when_saving_fails(self):
-        app.set_source_name("a", "A"); app.set_name("10.0.0.1", "TV")
+        app.set_source_name("a", "A")
         with mock.patch.object(app, "SOURCE_NAMES_FILE", "/nonexistent-dir/s.json"):
             with self.assertRaises(OSError): app.set_source_name("b", "B")
             with self.assertRaises(OSError): app.set_source_name("a", "")
-        self.assertEqual(app.source_names, {"a": "A"}); self.assertEqual(app.names, {"10.0.0.1": "TV"})
-    def test_failed_client_change_does_not_touch_source_names(self):
-        app.set_source_name("a", "A")
-        with mock.patch.object(app, "NAMES_FILE", "/nonexistent-dir/n.json"), self.assertRaises(OSError): app.set_name("10.0.0.2", "x")
         self.assertEqual(app.source_names, {"a": "A"})
     def test_decorate_chrony_applies_names_and_reference_and_leaves_state_alone(self):
         ch = {"tracking": {"refid": "162.159.200.1", "leap": "Normal"}, "sources": [src("162.159.200.1", "time.cloudflare.com"), src("GPS", "GPS", mode="#")]}
@@ -223,7 +218,7 @@ class Http(AppBase):
         except ValueError: return r.status, data
     def setUp(self):
         super().setUp()
-        app.state["chrony"] = {"tracking": {"refid": "162.159.200.1", "leap": "Normal"}, "sources": [src("162.159.200.1", "time.cloudflare.com"), src("GPS", "GPS", mode="#")], "clients": [], "server": {}}
+        app.state["chrony"] = {"tracking": {"refid": "162.159.200.1", "leap": "Normal"}, "sources": [src("162.159.200.1", "time.cloudflare.com"), src("GPS", "GPS", mode="#")], "server": {}}
     def test_status_shows_friendly_names_and_ips(self):
         st, d = self.call("GET", "/api/status"); s = {x["name"]: x for x in d["chrony"]["sources"]}
         self.assertEqual((st, s["162.159.200.1"]["display"], s["162.159.200.1"]["ip"], s["162.159.200.1"]["host"]), (200, "Cloudflare", "162.159.200.1", "time.cloudflare.com"))

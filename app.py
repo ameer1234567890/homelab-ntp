@@ -48,7 +48,7 @@ if SYNC_WARN_MS >= SYNC_BAD_MS:
     SYNC_WARN_MS, SYNC_BAD_MS = 1.0, 100.0
 
 # ---- optional password for every change made from the dashboard ----
-# EDIT_PASSWORD (or EDIT_PASSWORD_FILE for a Docker secret) protects renaming/deleting clients, renaming time sources and the Telegram
+# EDIT_PASSWORD (or EDIT_PASSWORD_FILE for a Docker secret) protects renaming time sources, clearing the event log and the Telegram
 # test message. Unset = open, as before. The UI sends it in the X-Edit-Password header, percent-encoded so any characters survive.
 EDIT_PASSWORD = alerts.secret("EDIT_PASSWORD")
 # Guessing is limited per client address, so one device (or someone on the same network) cannot lock the others out:
@@ -177,23 +177,6 @@ def parse_serverstats(rows):
     return dict(ntp_hits=_int(s, 0, c, "NTP packets"), nke_hits=_int(s, 1, c, "NTS-KE connections"),
                 cmd_hits=_int(s, 2, c, "command packets"), ntp_drops=_int(s, 3, c, "NTP drops"))
 
-def parse_clients(rows):
-    """Columns: host, ntp, ntp_drop, int, intl, last_ntp, cmd, cmd_drop, int, last_cmd."""
-    out, warns, c = [], [], "clients"
-    for r in rows:
-        try:
-            _need(r, c, 6)
-            out.append(dict(host=r[0], ntp=_int(r, 1, c, "NTP requests"), drops=_int(r, 2, c, "NTP drops"), last=ago_secs(r[5])))
-        except ParseError as e: warns.append(str(e))
-    return out, warns                       # every client chrony lists; busiest() picks which ones to show
-
-CLIENT_LIMIT = 50                           # rows sent to the page; a pool server has thousands of clients
-
-def busiest(clients, limit=CLIENT_LIMIT):
-    """The `limit` busiest clients, busiest first: most requests, then most drops, then most recently heard from, then address
-    (so the order is stable between polls). chrony lists clients in its own table order, which says nothing about traffic."""
-    return sorted(clients, key=lambda c: (-c["ntp"], -c["drops"], c["last"] if c["last"] is not None else float("inf"), c["host"]))[:limit]
-
 def chronyc(*args, numeric=False, original=False):
     """numeric: print IP addresses (-n, no slow reverse DNS). original: print names as written in chrony.conf (-N)."""
     cmd = " ".join(args)
@@ -229,7 +212,7 @@ def source_hosts(rows):
     return HOST_CACHE
 
 def read_chrony():
-    """tracking/sources are essential (errors abort the poll); sourcestats/activity/serverstats/clients degrade to warnings."""
+    """tracking/sources are essential (errors abort the poll); sourcestats/activity/serverstats degrade to warnings."""
     out, warns = {}, []
     out["tracking"] = parse_tracking(chronyc("tracking", numeric=True))
     rows = chronyc("sources", numeric=True)
@@ -243,12 +226,10 @@ def read_chrony():
     except (ParseError, RuntimeError) as e: out["activity"] = {}; warns.append(str(e))
     try: out["server"] = parse_serverstats(chronyc("serverstats"))
     except (ParseError, RuntimeError) as e: out["server"] = {}; warns.append(str(e))
-    try: out["clients"], w = parse_clients(chronyc("clients", numeric=True)); warns += w
-    except (ParseError, RuntimeError) as e: out["clients"] = []; warns.append(str(e))
     out["warnings"] = list(dict.fromkeys(warns))   # de-duplicated, order kept
     return out
 
-# ---- client names and deletions (persisted JSON) ----
+# ---- custom time source names (persisted JSON) ----
 def _data_dir():
     for d in (os.environ.get("DATA_DIR"), "/var/lib/chrony", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")):
         if not d: continue
@@ -257,16 +238,10 @@ def _data_dir():
             if os.access(d, os.W_OK): return d
         except OSError: pass
     return "."
-NAMES_FILE = os.path.join(_data_dir(), "client-names.json")            # {ip: name}
-BASELINES_FILE = os.path.join(_data_dir(), "client-baselines.json")    # {ip: {ntp, drops, srv, t}} for deleted clients
 SOURCE_NAMES_FILE = os.path.join(_data_dir(), "source-names.json")      # {key: custom name} for time sources
-names, baselines, source_names, names_lock = {}, {}, {}, threading.Lock()
+source_names, names_lock = {}, threading.Lock()
 
-def _is_int(v): return isinstance(v, int) and not isinstance(v, bool)
 def _valid_name(v): return isinstance(v, str)
-def _valid_baseline(v):
-    return isinstance(v, dict) and _is_int(v.get("ntp")) and _is_int(v.get("drops")) and (v.get("srv") is None or _is_int(v.get("srv"))) \
-        and isinstance(v.get("t"), (int, float))
 
 def _load_dict(path, valid):
     try:
@@ -280,31 +255,19 @@ def _atomic_write(path, obj):
     os.replace(tmp, path)
 
 def _persist():   # caller holds names_lock
-    _atomic_write(NAMES_FILE, names); _atomic_write(BASELINES_FILE, baselines); _atomic_write(SOURCE_NAMES_FILE, source_names)
+    _atomic_write(SOURCE_NAMES_FILE, source_names)
 
-names.update(_load_dict(NAMES_FILE, _valid_name))
-baselines.update(_load_dict(BASELINES_FILE, _valid_baseline))
 source_names.update(_load_dict(SOURCE_NAMES_FILE, _valid_name))
-for _h in [h for h, b in baselines.items() if b["t"] < time.time() - 90 * 86400]: del baselines[_h]   # forget stale tombstones
 
 def _transaction(mutate):
-    """Apply `mutate` to names/baselines and save them. If saving fails, restore the previous in-memory state, so the
-    dashboard never shows a change (a hidden client, a new name) that was not actually stored. Caller holds names_lock."""
-    old = [(d, dict(d)) for d in (names, baselines, source_names)]
+    """Apply `mutate` to the source names and save them. If saving fails, restore the previous in-memory state, so the
+    dashboard never shows a change (a new name) that was not actually stored. Caller holds names_lock."""
+    saved = dict(source_names)
     try:
         result = mutate(); _persist(); return result
     except OSError:
-        for d, saved in old: d.clear(); d.update(saved)
+        source_names.clear(); source_names.update(saved)
         raise
-
-def set_name(host, name):
-    host, name = str(host).strip()[:64], " ".join(str(name).split())[:40]
-    if not host: raise ValueError("host required")
-    def mutate():
-        if name: names[host] = name
-        else: names.pop(host, None)
-        return dict(names)
-    with names_lock: return _transaction(mutate)
 
 def set_source_name(key, name):
     key, name = str(key).strip()[:128], " ".join(str(name).split())[:40]
@@ -325,62 +288,6 @@ def decorate_chrony(ch):
     if t:
         ref = next((x for x in srcs if x["name"] == t.get("refid")), None)
         out["tracking"] = {**t, "ref_display": ref["display"] if ref else None}
-    return out
-
-# Deleting a client. chronyd keeps its client log in memory and can only reset it for ALL clients (`chronyc clients -r`),
-# never for one address. So a per-client delete removes the name and records a baseline of the client's current counters;
-# the client is then hidden, and shown again (counting from zero) only once it makes new requests.
-def _chrony_snapshot():
-    with lock:
-        ch = state.get("chrony") or {}
-        return list(ch.get("clients", [])), (ch.get("server") or {}).get("ntp_hits")
-
-def _baseline(c, srv): return dict(ntp=c["ntp"], drops=c["drops"], srv=srv, t=round(time.time(), 1))
-
-def forget_client(host):
-    host = str(host).strip()[:64]
-    if not host: raise ValueError("host required")
-    clients, srv = _chrony_snapshot()
-    cur = next((c for c in clients if c["host"] == host), None)
-    def mutate():
-        had_name = names.pop(host, None) is not None
-        if cur: baselines[host] = _baseline(cur, srv)
-        return dict(names=dict(names), hidden=cur is not None, removed_name=had_name)
-    with names_lock: return _transaction(mutate)
-
-def forget_all():
-    """Remove every name and reset every client's statistics: in chrony itself when possible, else only in the dashboard."""
-    clients, srv = _chrony_snapshot()
-    reset, err = False, None
-    if not DEMO:
-        try: chronyc("clients", "-r", numeric=True); reset = True      # needs chrony >= 3.4
-        except (RuntimeError, OSError) as e: err = str(e)
-    def mutate():
-        removed = len(names); names.clear(); baselines.clear()
-        if not reset: baselines.update({c["host"]: _baseline(c, srv) for c in clients})
-        return removed
-    with names_lock: removed = _transaction(mutate)
-    if reset:
-        with lock:                                                       # don't flash the old rows until the next poll
-            if state.get("chrony"): state["chrony"]["clients"] = []
-    return dict(names={}, cleared=len(clients), removed_names=removed, chrony_reset=reset, chrony_error=err)
-
-def visible_clients(clients, srv_now):
-    """Applies deletions: hides deleted clients and shows only the requests made since deletion."""
-    out, stale = [], []
-    with names_lock:
-        for c in clients:
-            n, d, b = c["ntp"], c["drops"], baselines.get(c["host"])
-            if b:
-                if n < b["ntp"] or d < b["drops"] or (srv_now is not None and b.get("srv") is not None and srv_now < b["srv"]):
-                    stale.append(c["host"])             # chronyd's counters restarted or were reset, the old baseline no longer applies
-                else: n, d = n - b["ntp"], d - b["drops"]
-            if n == 0 and d == 0: continue              # nothing (left) to show
-            out.append({**c, "ntp": n, "drops": d})
-        if stale:
-            for h in stale: baselines.pop(h, None)
-            try: _persist()
-            except OSError as e: log(f"cannot save client data: {e}")
     return out
 
 # ---- offset history: down-sampled, persisted ----
@@ -766,8 +673,7 @@ def demo():
                  dict(mode="^", state="+", name="192.168.1.1", host="192.168.1.1", stratum=2, poll=6, reach="377", lastrx=ago("192.168.1.1"), offset=so("192.168.1.1"), error=1.5e-3,
                       stats=dict(np=20, span=1300, freq_ppm=0.031, skew_ppm=0.07, std_dev=2.2e-4))],
         activity=dict(online=5, offline=0, burst_online=0, burst_offline=0, unresolved=1),
-        server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0),
-        clients=[dict(host=h, ntp=n + int((t - _DEMO_T0) // k), drops=0, last=l) for h, n, l, k in [("192.168.1.20", 8421, 31, 20), ("192.168.1.31", 3302, 58, 45), ("10.0.0.7", 118, 412, 120)]])
+        server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0))
     g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
              epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4,
              receiver=dict(driver="u-blox", subtype="SW 3.01 (107888),HW 00080000", subtype1=None, path="/dev/ttyACM0", bps=9600, gpsd="3.25"))
@@ -838,7 +744,7 @@ class H(BaseHTTPRequestHandler):
                 return 403, "origin not allowed"
         return None
 
-    POST_ROUTES = ("/api/clients/name", "/api/clients/delete", "/api/clients/clear", "/api/alerts/test", "/api/sources/name", "/api/events/clear")
+    POST_ROUTES = ("/api/alerts/test", "/api/sources/name", "/api/events/clear")
 
     def do_POST(self):
         path = self.path.split("?")[0]
@@ -852,9 +758,7 @@ class H(BaseHTTPRequestHandler):
             if n > 4096: raise ValueError("too large")
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError("body must be a JSON object")
-            if path == "/api/clients/name": out = {"names": set_name(b["host"], b.get("name", ""))}
-            elif path == "/api/sources/name": out = {"source_names": set_source_name(b["key"], b.get("name", ""))}
-            elif path == "/api/clients/delete": out = forget_client(b["host"])
+            if path == "/api/sources/name": out = {"source_names": set_source_name(b["key"], b.get("name", ""))}
             elif path == "/api/alerts/test":
                 if not TELEGRAM.configured: raise ValueError("Telegram is not configured: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
                 if time.time() - _last_test[0] < 5: return self.send(429, json.dumps({"error": "wait a few seconds between tests"}).encode(), "application/json")
@@ -864,7 +768,7 @@ class H(BaseHTTPRequestHandler):
                 n = EVENTS.clear(); log(f"event log cleared ({n} events)")
                 record("info", "events", "Event log cleared", f"{n} event{'' if n == 1 else 's'} removed from the Events panel.")   # leaves a trace of who-knows-the-password's action
                 out = {"cleared": n, "rev": EVENTS.rev}
-            else: out = forget_all()
+            else: raise ValueError("unsupported request")
             self.send(200, json.dumps(out).encode(), "application/json")
         except (ValueError, KeyError, TypeError) as e:
             self.send(400, json.dumps({"error": str(e)}).encode(), "application/json")
@@ -882,11 +786,8 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/status":
             with lock: snap = dict(state)
             ch = decorate_chrony(snap.get("chrony") or {})
-            if "clients" in ch:      # rank after deletions are applied (counts since deletion), so a deleted client does not take a slot
-                vis = visible_clients(ch["clients"], (ch.get("server") or {}).get("ntp_hits"))
-                ch = {**ch, "clients": busiest(vis), "clients_total": len(vis)}
             snap["chrony"] = ch
-            body = json.dumps({**snap, "now": time.time(), "names": dict(names), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION, "sync_thresholds": {"warn_ms": SYNC_WARN_MS, "bad_ms": SYNC_BAD_MS}}).encode()
+            body = json.dumps({**snap, "now": time.time(), "alerts": alert_status(), "edit_locked": bool(EDIT_PASSWORD), "events_rev": EVENTS.rev, "problems": len(ALERTS.active()), "history": HISTORY_STORAGE, "served": SERVED.windows(), "version": VERSION, "sync_thresholds": {"warn_ms": SYNC_WARN_MS, "bad_ms": SYNC_BAD_MS}}).encode()
             return self.send(200, body, "application/json")
         if p == "/api/history":
             r = parse_qs(urlparse(self.path).query).get("range", ["1h"])[0]

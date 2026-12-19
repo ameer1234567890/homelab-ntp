@@ -13,7 +13,7 @@ services:
       # - GPS_ENABLED=0           # no GPS at all: no gpsd, no GPS panels or alerts (then drop the devices: line above)
       # - GPS_DEVICE=/dev/ttyACM0
       # - CHRONYD_ARGS=-d -x      # drop -x to let chrony discipline the host clock
-      # - EDIT_PASSWORD=change-me    # require a password to rename/delete clients, rename sources, clear the event log, send the Telegram test (or EDIT_PASSWORD_FILE=/run/secrets/...)
+      # - EDIT_PASSWORD=change-me    # require a password to rename sources, clear the event log, send the Telegram test (or EDIT_PASSWORD_FILE=/run/secrets/...)
       # - TZ=Europe/Berlin           # your time zone: the clock times in Telegram messages (default UTC). The dashboard always uses your browser's time zone
       # - EVENT_FLAP_MINUTES=30      # a problem that recovers and returns within 30 min is folded into one "flapped N times" event (0 = never fold)
       # - ALERT_OFFSET_MS=5          # Telegram/Events alert when the clock is more than 5 ms off (also switches that alert on)
@@ -28,5 +28,5 @@ services:
       # - ALERT_URL=http://ntp.lan:5433   # optional link added to each alert
       # - GPSD_LISTEN_ALL=1       # expose gpsd on :2947 to other machines
     volumes:
-      - ./chrony-state:/var/lib/chrony   # keeps the 24 h offset history, NTP request counts, client/source names and events across restarts and recreations
+      - ./chrony-state:/var/lib/chrony   # keeps the 24 h offset history, NTP request counts, source names and events across restarts and recreations
       # - ./config/chrony.conf:/etc/chrony/chrony.conf:ro   # override baked-in config

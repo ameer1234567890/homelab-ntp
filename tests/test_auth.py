@@ -8,8 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import app
 
 PW = "s3cret pässword/ü"
-ROUTES = {"/api/clients/name": {"host": "10.0.0.1", "name": "x"}, "/api/clients/delete": {"host": "10.0.0.1"}, "/api/clients/clear": {},
-          "/api/alerts/test": {}, "/api/sources/name": {"key": "a", "name": "b"}, "/api/events/clear": {}}
+ROUTES = {"/api/alerts/test": {}, "/api/sources/name": {"key": "a", "name": "b"}, "/api/events/clear": {}}
 
 
 class Auth(unittest.TestCase):
@@ -48,16 +47,16 @@ class Auth(unittest.TestCase):
     def test_reading_needs_no_password_and_status_says_locked_without_leaking_it(self):
         st, d = self.call("GET", "/api/status"); self.assertEqual(st, 200); self.assertTrue(d["edit_locked"]); self.assertNotIn(PW, json.dumps(d))
     def test_lockout_after_repeated_wrong_guesses_even_for_the_right_password(self):
-        for _ in range(app.AUTH_MAX_FAILS): self.assertEqual(self.call("POST", "/api/clients/clear", {}, pw="bad")[0], 401)
-        st, out = self.call("POST", "/api/clients/clear", {}, pw=PW); self.assertEqual(st, 429); self.assertIn("too many", out["error"])
+        for _ in range(app.AUTH_MAX_FAILS): self.assertEqual(self.call("POST", "/api/events/clear", {}, pw="bad")[0], 401)
+        st, out = self.call("POST", "/api/events/clear", {}, pw=PW); self.assertEqual(st, 429); self.assertIn("too many", out["error"])
     def test_lockout_expires_after_the_window(self):
-        for _ in range(app.AUTH_MAX_FAILS): self.assertEqual(self.call("POST", "/api/clients/clear", {}, pw="bad")[0], 401)
-        self.assertEqual(self.call("POST", "/api/clients/clear", {}, pw=PW)[0], 429)
+        for _ in range(app.AUTH_MAX_FAILS): self.assertEqual(self.call("POST", "/api/events/clear", {}, pw="bad")[0], 401)
+        self.assertEqual(self.call("POST", "/api/events/clear", {}, pw=PW)[0], 429)
         later = app.time.time() + app.AUTH_WINDOW + 1
         with mock.patch.object(app.time, "time", return_value=later): self.assertIsNone(app.password_problem(quote(PW), "127.0.0.1"))
     def test_csrf_check_still_comes_first(self):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("POST", "/api/clients/clear", body="{}", headers={"Content-Type": "text/plain", "X-Edit-Password": quote(PW)})
+        c.request("POST", "/api/events/clear", body="{}", headers={"Content-Type": "text/plain", "X-Edit-Password": quote(PW)})
         self.assertEqual(c.getresponse().status, 415)
 
 

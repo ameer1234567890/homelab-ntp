@@ -87,7 +87,7 @@ td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}tr:last-ch
 @media(max-width:600px){.sky .tbl td,.sky .tbl th{padding:7px 4px;font-size:13px}.cdot{margin-right:5px}}
 .sky .cap{color:var(--mute);font-size:12px;text-align:center;margin-top:6px}
 .cdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}
-.cname{font-weight:600}.cip{color:var(--mute);font-size:12px}
+.cip{color:var(--mute);font-size:12px}
 .edit{border:0;background:none;color:var(--mute);cursor:pointer;font-size:13px;padding:2px 6px;border-radius:6px}.edit:hover{background:var(--chip);color:var(--ink)}
 dialog#pwDlg{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:var(--shadow);padding:18px 20px;max-width:340px;width:calc(100% - 32px)}
 dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
@@ -112,7 +112,7 @@ footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}f
 .pager .pgc{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pager button,.pager select{font:inherit;font-size:12px;color:var(--ink);background:var(--chip);border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
 .pager button:disabled{opacity:.4;cursor:default}.pager button:focus-visible,.pager select:focus-visible{outline:2px solid var(--acc)}
-.edit.del:hover{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
+
 .ned{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap;white-space:normal}
 .ned .danger{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}
 .cact{display:inline-flex;align-items:center;gap:10px;text-transform:none;letter-spacing:0}
@@ -182,13 +182,6 @@ footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}f
     <thead><tr><th>State</th><th>Source</th><th>Stratum</th><th>Reach</th><th>Last rx</th><th>Offset</th><th>± Error</th><th title="Estimated frequency offset of the local clock relative to this source (hover a value for skew and span)">Frequency</th><th title="Standard deviation of the offset samples">Std dev</th><th title="Samples kept for the regression; at least 3 are needed for stats">Samples</th></tr></thead>
     <tbody id="src"></tbody></table></div></div>
 
-  <div class="card c12"><div class="lbl"><span>Clients</span><span class="cact"><span id="cnorm"><span id="cn"></span> <button class="edit" id="clrAll" hidden>Delete all…</button></span><span class="ned" id="cconf" hidden></span></span></div><div class="tbl"><table>
-    <thead><tr><th>Client</th><th>NTP requests</th><th>Dropped</th><th>Last seen</th></tr></thead>
-    <tbody id="cli"></tbody></table></div>
-    <div class="pager" id="cpager" hidden><span id="cpinfo" aria-live="polite"></span>
-      <span class="pgc"><label>Rows per page <select id="cps"><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
-        <button id="cprev" type="button">‹ Prev</button><span id="cpnum"></span><button id="cnext" type="button">Next ›</button></span></div>
-    <div class="cmsg" id="cmsg" role="status" aria-live="polite"></div></div>
   <div class="card c12" id="evCard"><div class="lbl"><span>Events <span id="evn"></span></span><span class="cact"><label id="evProbLbl"><input type="checkbox" id="evProb"> Problems only</label> <button class="edit" id="evClr" hidden>Clear…</button><span class="ned" id="evConf" hidden></span></span></div>
     <div id="evAct"></div><ul class="evl" id="evl"></ul><div class="empty" id="evEmpty" hidden>Nothing has gone wrong yet.</div>
     <div class="cmsg" id="evMsg" role="status" aria-live="polite"></div>
@@ -224,7 +217,7 @@ function syncHelp(th){th=th&&th.warn_ms>0&&th.bad_ms>th.warn_ms?th:SYNC_DEFAULT;
 function dur(s){const a=Math.abs(s);if(a<1e-6)return[(s*1e9).toFixed(0),'ns'];if(a<1e-3)return[(s*1e6).toFixed(2),'µs'];if(a<1)return[(s*1e3).toFixed(3),'ms'];return[s.toFixed(3),'s']}
 const dstr=s=>dur(s).join(' ');
 const num=n=>Number(n||0).toLocaleString();
-let last=null,names={},editing=null,status=null,connErr=null,stale=false,srvSkew=null;   // srvSkew: server clock minus browser clock, seconds, measured on every status fetch
+let last=null,editing=null,status=null,connErr=null,stale=false,srvSkew=null;   // srvSkew: server clock minus browser clock, seconds, measured on every status fetch
 // The server's time. Timestamps in the status (updated, error_since) are the server's, so ages must be measured against the server's
 // clock: a browser clock that is off would otherwise make fresh data look stale (or stale data look fresh). Before the first response
 // there is no measurement yet and the browser's clock is all there is.
@@ -290,7 +283,7 @@ function render(d){
   const a=c.activity||{};
   $('act').innerHTML=a.online==null?'':`${a.online} online · ${a.offline} offline`+(a.burst_online+a.burst_offline>0?` · ${a.burst_online+a.burst_offline} bursting`:'')
     +` · <span class="${a.unresolved?'unres':''}" title="Sources whose hostname DNS has not resolved yet. Chrony keeps retrying; if this stays above 0, check DNS from the container.">${a.unresolved} unresolved</span>`;
-  last=d;names=d.names||{};renderClients();
+  last=d;
 }
 
 // What gpsd says it is talking to; hover for the full chip/firmware strings
@@ -471,71 +464,6 @@ $('alertPill').addEventListener('click',async()=>{
   b.textContent=txt;b.style.color=ok?'var(--ok)':'var(--bad)';
   alertFlashUntil=Date.now()+7000;setTimeout(()=>{b.style.color='';alertFlashUntil=0;b.disabled=false;tick()},7000);
 });
-let cPage=0,cSize=10;
-try{const v=+localStorage.getItem('clientPageSize');if([10,25,50,100].includes(v))cSize=v}catch(e){}
-$('cps').value=String(cSize);
-$('cps').onchange=()=>{cSize=+$('cps').value;cPage=0;try{localStorage.setItem('clientPageSize',cSize)}catch(e){}renderClients()};
-$('cprev').onclick=()=>{cPage--;renderClients()};$('cnext').onclick=()=>{cPage++;renderClients()};
-function clientCountText(shown,total){   // the server sends the busiest clients only, and how many there are in all
-  if(!shown)return'';return total>shown?`${shown} busiest of ${total}`:shown+' shown'}
-function renderClients(){
-  if(editing!==null||!last)return;           // don't clobber the input while typing
-  const all=(last.chrony||{}).clients||[];
-  const pages=Math.max(1,Math.ceil(all.length/cSize));cPage=Math.min(Math.max(cPage,0),pages-1);   // list can shrink under us (deletes, polls)
-  const cl=all.slice(cPage*cSize,(cPage+1)*cSize);
-  const showPager=all.length>10;$('cpager').hidden=!showPager;
-  if(showPager){$('cpinfo').textContent=`${cPage*cSize+1}–${cPage*cSize+cl.length} of ${all.length}`;$('cpnum').textContent=`Page ${cPage+1} of ${pages}`;$('cprev').disabled=cPage<=0;$('cnext').disabled=cPage>=pages-1}
-  $('cn').textContent=clientCountText(all.length,(last.chrony||{}).clients_total);$('clrAll').hidden=!(all.length||Object.keys(names).length);
-  $('cli').innerHTML=cl.map(x=>{const n=names[x.host];
-    return `<tr><td>${n?`<span class="cname">${esc(n)}</span> <span class="cip">${esc(x.host)}</span>`:esc(x.host)} <button class="edit" data-h="${esc(x.host)}" title="${n?'Rename':'Add a name'}" aria-label="${n?'Rename':'Name'} ${esc(x.host)}">✏️</button><button class="edit del" data-h="${esc(x.host)}" title="Delete this client…" aria-label="Delete ${esc(x.host)}">🗑️</button></td><td>${num(x.ntp)}</td><td>${num(x.drops)}</td><td>${x.last==null||x.last<0||x.last>=2147483648?'never':ago(x.last)}</td></tr>`}).join('')||'<tr><td colspan=4 class="empty">No clients yet</td></tr>';
-}
-function startEdit(h,cell){
-  editing=h;cell.innerHTML=`<div class="ned"><input maxlength="40" placeholder="Name for ${esc(h)}" value="${esc(names[h]||'')}"><button>Save</button><button data-x>Cancel</button></div>`;
-  const i=cell.querySelector('input'),[sv,cx]=cell.querySelectorAll('button');i.focus();i.select();
-  const done=()=>{editing=null;renderClients()};
-  const save=async()=>{try{const x=await post('/api/clients/name',{host:h,name:i.value});
-    if(x){if(x.r.ok)names=x.d.names;else alert('Could not save name: '+(x.d.error||x.r.status))}}catch(e){alert('Could not save name: '+e)}done()};
-  sv.onclick=save;cx.onclick=done;i.onkeydown=e=>{if(e.key==='Enter')save();if(e.key==='Escape')done()};
-}
-let msgTimer=null;
-function flash(text,bad){const m=$('cmsg');m.textContent=text;m.className='cmsg'+(bad?' bad':'');clearTimeout(msgTimer);msgTimer=setTimeout(()=>{m.textContent=''},12000)}
-async function clientAction(url,body){
-  try{
-    const x=await post(url,body);if(!x)return null;   // cancelled password prompt: do nothing
-    const {r,d}=x;
-    if(!r.ok){flash('Could not delete: '+(d.error||('HTTP '+r.status)),true);return null}
-    names=d.names||names;return d;
-  }catch(e){flash('Could not delete: '+e,true);return null}
-}
-function dropLocally(hosts){   // remove rows right away; the next poll confirms
-  const ch=last&&last.chrony;if(!ch||!ch.clients)return;
-  const before=ch.clients.length;ch.clients=hosts?ch.clients.filter(c=>!hosts.includes(c.host)):[];
-  if(typeof ch.clients_total==='number')ch.clients_total=hosts?Math.max(ch.clients.length,ch.clients_total-(before-ch.clients.length)):0;
-}
-function startDelete(h,cell){
-  editing=h;const label=names[h]?`${names[h]} (${h})`:h;
-  cell.innerHTML=`<div class="ned"><span>Delete <b>${esc(label)}</b>? <span class="cip">Removes its name and resets its statistics.</span></span><button class="danger">Delete</button><button>Cancel</button></div>`;
-  const [ok,cx]=cell.querySelectorAll('button');cx.focus();
-  const done=()=>{editing=null;renderClients()};
-  ok.onclick=async()=>{const d=await clientAction('/api/clients/delete',{host:h});
-    if(d){dropLocally([h]);flash(`Deleted ${label}. It will reappear, counting from zero, only if it sends new requests.`)}done();tick()};
-  cx.onclick=done;cell.onkeydown=e=>{if(e.key==='Escape')done()};
-}
-$('clrAll').onclick=()=>{
-  const ch=(last&&last.chrony)||{},n=Math.max((ch.clients||[]).length,ch.clients_total||0);editing='*';$('cnorm').hidden=true;$('cconf').hidden=false;
-  $('cconf').innerHTML=`<span>Delete ${n?`all ${n} client${n==1?'':'s'}`:'all clients'} and every saved name?</span><button class="danger">Delete all</button><button>Cancel</button>`;
-  const [ok,cx]=$('cconf').querySelectorAll('button');cx.focus();
-  const done=()=>{editing=null;$('cconf').hidden=true;$('cconf').innerHTML='';$('cnorm').hidden=false;renderClients()};
-  ok.onclick=async()=>{const d=await clientAction('/api/clients/clear',{});
-    if(d){dropLocally(null);
-      flash(d.chrony_reset?`Deleted ${d.cleared} client${d.cleared==1?'':'s'} and ${d.removed_names} name${d.removed_names==1?'':'s'}, and reset chrony's own client log.`
-        :`Deleted ${d.cleared} client${d.cleared==1?'':'s'} and ${d.removed_names} name${d.removed_names==1?'':'s'} from the dashboard. Chrony's own log was not reset${d.chrony_error?': '+d.chrony_error.slice(0,140):''}.`)}
-    done();tick()};
-  cx.onclick=done;$('cconf').onkeydown=e=>{if(e.key==='Escape')done()};
-};
-$('cli').addEventListener('click',e=>{const b=e.target.closest('.edit');if(!b)return;
-  if(b.classList.contains('del'))startDelete(b.dataset.h,b.closest('td'));else startEdit(b.dataset.h,b.closest('td'))});
-
 const RANGES={'1h':10000,'6h':30000,'24h':60000};   // how often each range is re-fetched (ms)
 let range=(()=>{try{const r=localStorage.getItem('range');return r in RANGES?r:'1h'}catch(e){return'1h'}})();
 let H={points:[],interval:10,bucket:10,span:3600,now:0},hLoaded=false,hoverIdx=null,geom=null,hTimer=null;
