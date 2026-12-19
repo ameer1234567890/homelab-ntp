@@ -11,7 +11,7 @@ def read(*p):
 
 
 class ChartMarkers(unittest.TestCase):
-    html = read("static", "index.html")
+    html = read("static", "index.html") + "\n" + read("static", "app.js")
     def kinds_on_the_page(self): return set(re.search(r"const CHART_KINDS=new Set\(\[([^\]]*)\]\)", self.html).group(1).replace("'", "").split(","))
     def test_the_chart_marks_exactly_the_clock_related_kinds(self):
         self.assertEqual(self.kinds_on_the_page(), {"sync", "gps", "falseticker", "offset", "sats", "chrony", "gpsd"})
@@ -41,7 +41,7 @@ class FoldedRowsOnThePage(unittest.TestCase):
     """A row that folded many events (flapping) is drawn on the chart as one marker per transition, and counts as a problem in the list."""
     @classmethod
     def setUpClass(cls):
-        h = read("static", "index.html")
+        h = read("static", "index.html") + "\n" + read("static", "app.js")
         a = h.index("const CHART_KINDS"); b = h.index("\n", a)
         c, d = h.index("const MARK_LEVEL"), h.index("function evAt")
         e = h.index("function isProblem"); f = h.index("\n", e)

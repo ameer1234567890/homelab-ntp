@@ -26,6 +26,7 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 ASSETS = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/favicon.ico": ("favicon.ico", "image/x-icon"), "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
           "/icon-512.png": ("icon-512.png", "image/png")}
+SCRIPTS = {"/app.js": ("app.js", "text/javascript; charset=utf-8")}      # the dashboard's code; unlike the icons it is never cached (see route_get)
 
 state = {"chrony": {}, "gps": {} if GPS_ENABLED else {"disabled": True}, "gps_enabled": GPS_ENABLED, "updated": 0, "demo": DEMO}
 lock = threading.Lock()
@@ -808,12 +809,14 @@ class H(BaseHTTPRequestHandler):
             levels = {x for x in q.get("level", [""])[0].split(",") if x in events.LEVELS}
             return self.send(200, json.dumps({"rev": EVENTS.rev, "events": EVENTS.query(limit, levels), "active": ALERTS.active()}).encode(), "application/json")
         if p == "/healthz": return self.send(200, b"ok", "text/plain")
-        if p in ASSETS:   # fixed whitelist, so no path from the request ever reaches the filesystem
-            name, ctype = ASSETS[p]
+        if p in ASSETS or p in SCRIPTS:   # fixed whitelists, so no path from the request ever reaches the filesystem
+            name, ctype = ASSETS.get(p) or SCRIPTS[p]
             try:
                 with open(os.path.join(STATIC, name), "rb") as fh: body = fh.read()
             except OSError: return self.send(404, b"not found", "text/plain")
-            return self.send(200, body, ctype, cache="public, max-age=86400")
+            # Icons rarely change and may be cached for a day. The script must match the page that loads it, and the page is never cached,
+            # so a script cached from before an upgrade would run against new markup: it is fetched fresh every time, like the page.
+            return self.send(200, body, ctype, cache="no-store" if p in SCRIPTS else "public, max-age=86400")
         if p in ("/", "/index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as fh: return self.send(200, fh.read(), "text/html; charset=utf-8")
         self.send(404, b"not found", "text/plain")

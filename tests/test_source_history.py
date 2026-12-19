@@ -169,8 +169,16 @@ class DemoData(unittest.TestCase):
                 h.observe(t, [src(key, int(t - t_rx), app.demo_src_offset(s, t_rx))])
         self.assertEqual(h.count(), n)
 
+def _page():
+    """The dashboard as the browser receives it: the markup (index.html) plus its script (app.js)."""
+    out = []
+    for name in ("index.html", "app.js"):
+        with open(os.path.join(ROOT, "static", name), encoding="utf-8") as fh: out.append(fh.read())
+    return "\n".join(out)
+
+
 class Page(unittest.TestCase):
-    with open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8") as _fh: html = _fh.read()
+    html = _page()
     def test_markup_and_handlers_exist(self):
         for needle in ('id="schart"', 'id="stip"', 'id="slegend"', "/api/source-history?range=", "function drawSrc(", "function oddOneOut("): self.assertIn(needle, self.html)
     def test_the_offset_chart_still_redraws_itself_on_hover(self): self.assertIn("function drawOffset(", self.html); self.assertRegex(self.html, r"function draw\(\)\{drawOffset\(\);drawSrc\(\);drawRate\(\)\}")

@@ -8,7 +8,13 @@ sys.path.insert(0, ROOT)
 import app
 
 TRACKING = "A9FEA001,GPS,1,1700000000.0,-0.000002,-0.000001,0.000003,-4.2,0.001,0.01,0.0001,0.0002,16.0,Normal"
-with open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8") as _fh: PAGE = _fh.read()
+def _page():
+    """The dashboard as the browser receives it: the markup (index.html) plus its script (app.js)."""
+    out = []
+    for name in ("index.html", "app.js"):
+        with open(os.path.join(ROOT, "static", name), encoding="utf-8") as fh: out.append(fh.read())
+    return "\n".join(out)
+PAGE = _page()
 with open(os.path.join(ROOT, "app.py"), encoding="utf-8") as _fh: SOURCE = _fh.read()
 
 class Poll(unittest.TestCase):

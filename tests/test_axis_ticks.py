@@ -2,7 +2,13 @@
 import json, os, re, shutil, subprocess, unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-with open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8") as _fh: HTML = _fh.read()
+def _page():
+    """The dashboard as the browser receives it: the markup (index.html) plus its script (app.js)."""
+    out = []
+    for name in ("index.html", "app.js"):
+        with open(os.path.join(ROOT, "static", name), encoding="utf-8") as fh: out.append(fh.read())
+    return "\n".join(out)
+HTML = _page()
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed: the page's axis logic is not run")
 class Ticks(unittest.TestCase):

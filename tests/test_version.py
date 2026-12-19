@@ -46,13 +46,15 @@ class Served(unittest.TestCase):
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5); c.request("GET", "/api/status"); d = json.loads(c.getresponse().read()); c.close()
         self.assertEqual(d["version"], v)
     def test_the_page_has_a_footer_that_the_script_fills_in(self):
-        html = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
-        self.assertIn('<footer id="foot" hidden>', html); self.assertIn("renderVersion(d.version)", html)
+        with open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8") as fh: html = fh.read()
+        with open(os.path.join(ROOT, "static", "app.js"), encoding="utf-8") as fh: js = fh.read()
+        self.assertIn('<footer id="foot" hidden>', html); self.assertIn("renderVersion(d.version)", js)
 
 
 class BuildWiring(unittest.TestCase):
     """The version only reaches the footer if the workflow, the Dockerfile and the app agree on the names."""
-    def read(self, *p): return open(os.path.join(ROOT, *p), encoding="utf-8").read()
+    def read(self, *p):
+        with open(os.path.join(ROOT, *p), encoding="utf-8") as fh: return fh.read()
     def test_dockerfile_takes_build_args_after_the_copy_layers_so_the_cache_survives_a_new_tag(self):
         d = self.read("Dockerfile")
         for a in ("APP_VERSION", "GIT_SHA", "GIT_REPO"):
