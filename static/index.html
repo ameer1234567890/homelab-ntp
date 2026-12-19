@@ -156,11 +156,12 @@ footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}f
     <div class="big" id="hits">–</div><div class="sub" id="drops"></div><div class="sub" id="svNote"></div></div>
   <div class="card c3"><div class="lbl">Stratum</div><div class="big" id="stratum">–</div><div class="sub" id="ref"></div></div>
 
-  <div class="card c12" id="srcChartCard"><div class="lbl"><span>Offset by time source</span><span class="cact">same range as above</span></div>
+  <div class="card c12" id="srcChartCard"><div class="lbl"><span>Offset by time source</span><span class="cact"><span class="seg sm" id="sScale" role="group" aria-label="Scale"><button type="button" data-s="linear" title="Evenly spaced values">Linear</button><button type="button" data-s="symlog" title="Linear near zero, logarithmic further out: a source far off the others no longer flattens them">Symlog</button></span></span></div>
     <div class="chartwrap"><canvas id="schart" role="img" aria-label="Offset of each time source over time"></canvas><div class="tip" id="stip" hidden></div></div>
     <div class="slegend" id="slegend" role="group" aria-label="Time sources: choose one to isolate it"></div>
     <div class="cmsg" id="sOdd" role="status"></div>
-    <div class="cmsg" id="sNote">Each point is one measurement: how far that source's clock was from this machine's. A line near zero agrees with the clock; the one far from the rest is the odd one out. Click a name to isolate it.</div></div>
+    <div class="cmsg" id="sNote">Each point is one measurement: how far that source's clock was from this machine's. A line near zero agrees with the clock; the one far from the rest is the odd one out. Click a name to isolate it. Same range as the chart above.</div>
+    <div class="cmsg" id="sScaleNote" hidden>Symmetric log scale: evenly spaced within ±10 µs of zero and logarithmic beyond, so one source far off the others does not flatten the rest. The labelled values are not evenly spaced.</div></div>
 
   <div class="card c4" id="gpsCard"><div class="lbl">GPS <span id="fix"></span></div>
     <div class="kv" id="gps"></div>
@@ -541,6 +542,17 @@ function niceTicks(lo,hi,n=4){
   return{step,ticks}}
 const tickUnit=m=>m>=1000?{d:1000,u:' ms'}:{d:1,u:' µs'};      // one unit for the whole axis, chosen by its largest value
 function tickLabel(v,step,unit){const dec=Math.max(0,Math.min(6,-Math.floor(Math.log10(step/unit.d)+1e-9)));return(v===0?'0':(v/unit.d).toFixed(dec))+unit.u}   // only as many decimals as the step needs
+// Symmetric log scale (per-source chart): linear within ±SYMLOG_C µs, so small offsets keep their resolution and 0 stays in the middle,
+// logarithmic beyond, so one source far off the others does not flatten them.
+const SYMLOG_C=10;
+const symlog=v=>Math.sign(v)*Math.log10(1+Math.abs(v)/SYMLOG_C),symlogInv=y=>Math.sign(y)*SYMLOG_C*(Math.pow(10,Math.abs(y))-1);
+function symlogLabel(v){const a=Math.abs(v),[d,u]=a>=1e6?[1e6,' s']:a>=1000?[1000,' ms']:[1,' µs'];return(v===0?'0':String(parseFloat((v/d).toPrecision(6))))+u}
+// Ticks for a symlog axis over [lo,hi] µs. `Y` maps a value to a pixel. 0 first, then 1, 10, 100…, then the 5s, then the 2s (both signs); a tick is kept only if it is at least `gap` px from those already kept.
+function symlogTicks(lo,hi,Y,gap=24){
+  const cand=[0],mx=Math.max(Math.abs(lo),Math.abs(hi)),out=[];
+  for(const m of [1,5,2])for(let a=m;a<=mx;a*=10)for(const v of [a,-a])if(v>=lo&&v<=hi)cand.push(v);
+  cand.forEach(v=>{if(out.every(t=>Math.abs(Y(v)-Y(t))>=gap))out.push(v)});
+  return out.map(v=>({v,label:symlogLabel(v)}))}
 const tfmt=(t,o)=>new Date(t*1000).toLocaleString([],o);
 function markRange(){document.querySelectorAll('#rangeSel button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.r===range)))}
 let hBusy=null;
@@ -660,7 +672,12 @@ addEventListener('resize',draw);
 
 // ---- offset by time source: one line per source, so the one that disagrees with the others stands out ----
 const SPAL=['#2563eb','#f97316','#10b981','#a855f7','#e11d48','#0891b2','#ca8a04','#64748b','#84cc16','#ec4899','#14b8a6','#8b5cf6'];
-let SH={series:[],span:3600,now:0},shLoaded=false,sHover=null,sGeom=null,sFocus=null,sSig='';
+let SH={series:[],span:3600,now:0},shLoaded=false,sHover=null,sGeom=null,sFocus=null,sSig='',sScale='linear';
+try{if(localStorage.getItem('sourceScale')==='symlog')sScale='symlog'}catch(e){}
+function syncScale(){document.querySelectorAll('#sScale button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s===sScale));$('sScaleNote').hidden=sScale!=='symlog'}
+$('sScale').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.dataset.s===sScale)return;
+  sScale=b.dataset.s;try{localStorage.setItem('sourceScale',sScale)}catch(err){}syncScale();drawSrc()});
+syncScale();
 const sCol=new Map(),sColor=k=>{if(!sCol.has(k))sCol.set(k,SPAL[sCol.size%SPAL.length]);return sCol.get(k)};
 const median=a=>{const v=[...a].sort((x,y)=>x-y),m=v.length>>1;return v.length?(v.length%2?v[m]:(v[m-1]+v[m])/2):0};
 const fmtSigned=v=>(v>0?'+':'')+fmtUs(v);
@@ -697,10 +714,12 @@ function drawSrc(){
   sGeom=null;x.font='11px system-ui';x.fillStyle=css('--mute');renderSrcLegend(list,odd,foc);
   if(all.length<2){x.textAlign='left';x.fillText(shLoaded?'Collecting samples… each source is measured every minute or so':'Loading…',12,24);$('stip').hidden=true;return}
   const L=62,R=10,T=10,B=24,x1=SH.now||Math.max(...all.map(p=>p[0])),x0=Math.max(x1-SH.span,Math.min(...all.map(p=>p[0])));
-  let lo=Math.min(0,...all.map(p=>p[1])),hi=Math.max(0,...all.map(p=>p[1]));const pad=(hi-lo||1)*.15;lo-=pad;hi+=pad;
-  const X=t=>L+(w-L-R)*(t-x0)/((x1-x0)||1),Y=v=>T+(h-T-B)*(1-(v-lo)/(hi-lo));sGeom={L,R,x0,x1,X,w,h,list};
+  const sym=sScale==='symlog',tf=sym?symlog:v=>v;   // lo/hi are in scaled units; Y takes a value in µs
+  let lo=Math.min(0,...all.map(p=>tf(p[1]))),hi=Math.max(0,...all.map(p=>tf(p[1])));const pad=(hi-lo||1)*.15;lo-=pad;hi+=pad;
+  const X=t=>L+(w-L-R)*(t-x0)/((x1-x0)||1),Y=v=>T+(h-T-B)*(1-(tf(v)-lo)/(hi-lo));sGeom={L,R,x0,x1,X,w,h,list};
   x.strokeStyle=css('--line');x.lineWidth=1;x.textAlign='right';
-  {const nt=niceTicks(lo,hi),u=tickUnit(Math.max(Math.abs(lo),Math.abs(hi)));nt.ticks.forEach(v=>{const y=Y(v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(tickLabel(v,nt.step,u),L-6,y+4)})}
+  {const tk=sym?symlogTicks(symlogInv(lo),symlogInv(hi),Y):(()=>{const nt=niceTicks(lo,hi),u=tickUnit(Math.max(Math.abs(lo),Math.abs(hi)));return nt.ticks.map(v=>({v,label:tickLabel(v,nt.step,u)}))})();
+   tk.forEach(t=>{const y=Y(t.v);x.beginPath();x.moveTo(L,y);x.lineTo(w-R,y);x.stroke();x.fillText(t.label,L-6,y+4)})}
   const step=[60,120,300,600,900,1800,3600,7200,10800,21600,43200].find(v=>(x1-x0)/v<=6)||43200,tzo=new Date(x0*1000).getTimezoneOffset()*60;
   x.textAlign='center';
   for(let t=Math.ceil((x0-tzo)/step)*step+tzo;t<=x1;t+=step){const px=X(t);if(px<L+18||px>w-R-18)continue;
