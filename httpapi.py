@@ -14,7 +14,8 @@ ASSETS = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/favicon.svg": ("favicon.
           "/favicon.ico": ("favicon.ico", "image/x-icon"), "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
           "/icon-512.png": ("icon-512.png", "image/png")}
 
-SCRIPTS = {"/app.js": ("app.js", "text/javascript; charset=utf-8")}      # the dashboard's code; unlike the icons it is never cached (see route_get)
+PAGE_FILES = {"/app.js": ("app.js", "text/javascript; charset=utf-8"),         # the files the page is made of besides index.html; unlike the icons
+              "/style.css": ("style.css", "text/css; charset=utf-8")}           # they are never cached (see route_get)
 
 class Handler(BaseHTTPRequestHandler):
     ctx = None      # the application (its module): state, stores and settings, read at request time. Bound by make_handler().
@@ -101,14 +102,14 @@ class Handler(BaseHTTPRequestHandler):
             levels = {x for x in q.get("level", [""])[0].split(",") if x in events.LEVELS}
             return self.send(200, json.dumps({"rev": self.ctx.EVENTS.rev, "events": self.ctx.EVENTS.query(limit, levels), "active": self.ctx.ALERTS.active()}).encode(), "application/json")
         if p == "/healthz": return self.send(200, b"ok", "text/plain")
-        if p in ASSETS or p in SCRIPTS:   # fixed whitelists, so no path from the request ever reaches the filesystem
-            name, ctype = ASSETS.get(p) or SCRIPTS[p]
+        if p in ASSETS or p in PAGE_FILES:   # fixed whitelists, so no path from the request ever reaches the filesystem
+            name, ctype = ASSETS.get(p) or PAGE_FILES[p]
             try:
                 with open(os.path.join(STATIC, name), "rb") as fh: body = fh.read()
             except OSError: return self.send(404, b"not found", "text/plain")
-            # Icons rarely change and may be cached for a day. The script must match the page that loads it, and the page is never cached,
-            # so a script cached from before an upgrade would run against new markup: it is fetched fresh every time, like the page.
-            return self.send(200, body, ctype, cache="no-store" if p in SCRIPTS else "public, max-age=86400")
+            # Icons rarely change and may be cached for a day. The script and the stylesheet must match the page that loads them, and the page is
+            # never cached, so a copy cached from before an upgrade would run or style new markup wrongly: they are fetched fresh every time, like the page.
+            return self.send(200, body, ctype, cache="no-store" if p in PAGE_FILES else "public, max-age=86400")
         if p in ("/", "/index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as fh: return self.send(200, fh.read(), "text/html; charset=utf-8")
         self.send(404, b"not found", "text/plain")

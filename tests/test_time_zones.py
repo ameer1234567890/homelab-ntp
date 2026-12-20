@@ -79,7 +79,7 @@ class OnThePage(unittest.TestCase):
     """localTimes() is real page code; run it with Node in a known zone."""
     @classmethod
     def setUpClass(cls):
-        h = read("static", "index.html") + "\n" + read("static", "app.js")
+        h = read("static", "index.html") + "\n" + read("static", "app.js") + "\n" + read("static", "style.css")
         a, b = h.index("function when(t)"), h.index("function dur(s){") if "function dur(s){" in h else None
         cls.code = h[h.index("function when(t)"):h.index("\n", h.index("function when(t)"))] + "\n" + h[h.index("// Times written inside event text"):h.index("function localTimes") ] \
             + h[h.index("function localTimes"):h.index("\n", h.index(".replace(OLD_T"))]
@@ -108,7 +108,7 @@ class OnThePage(unittest.TestCase):
         self.assertIn("Dec 12", out); self.assertNotIn("Dec 13", out)
     def test_old_style_time_without_a_reference_is_left_as_written(self): self.assertEqual(self.js('localTimes("Since 09:12:08 UTC.")'), "Since 09:12:08 UTC.")
     def test_the_page_shows_event_text_through_it_everywhere(self):
-        h = read("static", "index.html") + "\n" + read("static", "app.js")
+        h = read("static", "index.html") + "\n" + read("static", "app.js") + "\n" + read("static", "style.css")
         for needle in ("localTimes(e.detail,e.t)", "localTimes(a.detail,a.since)"): self.assertIn(needle, h)
         self.assertNotRegex(h, r"esc\(a\.detail\|\|''\)"); self.assertNotIn("+e.detail)}</pre>", h)     # nothing shows the raw detail any more
 
