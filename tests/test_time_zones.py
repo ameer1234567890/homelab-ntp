@@ -5,6 +5,7 @@ os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import alerts, app, events
+import demodata
 
 
 def read(*p):
@@ -68,7 +69,7 @@ class InTheMessages(unittest.TestCase):
         d = ev.query()[0]["detail"]
         self.assertIn(f"between {events.iso_utc(T)} and {events.iso_utc(T + 1320)}", d); self.assertIn(f"Recovered at {events.iso_utc(T + 1320)}", d); self.assertNotIn("UTC", d)
     def test_demo_events_use_iso_times_too(self):
-        ev = events.EventLog(None); app.seed_demo_events(ev, now=T)
+        ev = events.EventLog(None); demodata.seed_demo_events(ev, now=T)
         text = "\n".join(e["detail"] for e in ev.query()); self.assertRegex(text, r"Since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\."); self.assertNotIn(" UTC", text)
         self.assertNotIn("{events", text)                                                                # (an f-string that forgot its f)
 

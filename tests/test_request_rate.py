@@ -6,6 +6,7 @@ os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import alerts, app
+import demodata
 from served import Served
 
 def _page():
@@ -216,7 +217,7 @@ class Tick(unittest.TestCase):
 
 class Demo(unittest.TestCase):
     def test_the_demo_has_a_visible_spike_and_a_smooth_week(self):
-        sv = Served(None, now=lambda: T); app.seed_demo_served(sv, now=T)
+        sv = Served(None, now=lambda: T); demodata.seed_demo_served(sv, now=T)
         six = [p[1] for p in sv.rate_series(6 * 3600, now=T)["points"]]; self.assertGreater(max(six), 3 * sorted(six)[len(six) // 2])
         week = [p[1] for p in sv.rate_series(7 * 86400, now=T)["points"]]; self.assertTrue(all(p > 0 for p in week))
 

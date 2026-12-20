@@ -4,12 +4,13 @@ os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import app
+import httpapi
 
 class Assets(unittest.TestCase):
     def read(self, name):
-        with open(os.path.join(app.STATIC, name), "rb") as fh: return fh.read()
+        with open(os.path.join(httpapi.STATIC, name), "rb") as fh: return fh.read()
     def test_every_whitelisted_asset_exists_with_matching_format(self):
-        for path, (name, ctype) in app.ASSETS.items():
+        for path, (name, ctype) in httpapi.ASSETS.items():
             data = self.read(name); self.assertTrue(data, path)
             if ctype == "image/png": self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n", path)
             if ctype == "image/svg+xml": self.assertIn(b"<svg", data); self.assertIn(b"</svg>", data)
@@ -27,8 +28,8 @@ class Assets(unittest.TestCase):
         html = self.read("index.html").decode()
         import re
         for href in re.findall(r'<link rel="(?:icon|apple-touch-icon)" href="([^"]+)"', html) + re.findall(r'class="logo" src="([^"]+)"', html):
-            self.assertIn(href, app.ASSETS, href)
+            self.assertIn(href, httpapi.ASSETS, href)
     def test_unknown_paths_are_not_in_whitelist(self):
-        for p in ("/app.py", "/static/index.html", "/../app.py", "/Dockerfile"): self.assertNotIn(p, app.ASSETS)
+        for p in ("/app.py", "/static/index.html", "/../app.py", "/Dockerfile"): self.assertNotIn(p, httpapi.ASSETS)
 
 if __name__ == "__main__": unittest.main()

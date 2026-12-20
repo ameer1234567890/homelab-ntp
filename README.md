@@ -354,7 +354,10 @@ python3 -m unittest discover -s tests -v
 Layout:
 
 ```
-app.py           backend + JSON API
+app.py           the application: settings, shared state, the poller, alert wiring, the data behind the charts, startup
+chrony.py        talks to chronyd: runs `chronyc`, parses its CSV output (knows nothing about the application)
+httpapi.py       the HTTP interface: JSON API, the page and static files (knows nothing about the application's internals)
+demodata.py      fake chrony, gpsd, history, request counts and events for demo mode (DEMO=1)
 supervisor.py    init: runs and restarts gpsd / chronyd / dashboard
 alerts.py        Telegram alerts: conditions, diagnostic details, debounce state machine, delivery
 events.py        Persistent event log behind the Events panel
@@ -364,10 +367,12 @@ sourcenames.py   friendly source names: provider catalog, name matching, display
 static/index.html  the page: markup and CSS, plus a 3-line inline script that applies the saved theme before first paint
 static/app.js      the dashboard's JavaScript (no build step, no libraries), served uncached so it always matches the page
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
-tests/           unit tests (parsing, poller, history, per-source history, alerts, source names)
+tests/           unit tests (chrony parsing, poller, history, per-source history, alerts, HTTP API, source names)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml
 ```
+
+**How the Python modules fit together.** `app.py` is the only module that holds settings and shared state. `chrony.py` and `demodata.py` import nothing from it. `httpapi.py` does not import it either: `app.py` binds the handler to itself (`H = httpapi.make_handler(sys.modules[__name__])`), and the handler looks up state, stores and settings on that object when a request arrives, so tests can patch `app.SOMETHING` and the handler sees it. Anything new that needs an application setting belongs in `app.py`, passed to the other modules as an argument or through that binding. Every module must also be listed on the Dockerfile's `COPY` line; a test checks that.
 
 **Base image.** The image is built on Alpine Linux 3.25 (`FROM alpine:3.25` in the Dockerfile), with `python3`, `chrony` and `gpsd` from Alpine's repositories (chrony 4.9 and gpsd 3.27 at the time of the upgrade); Python is used for the standard library only, so there is nothing to `pip install`. Alpine 3.25 fetches packages from `cdn.alpinelinux.org`, so if you build behind a firewall or proxy with an allow-list of domains, add that name. When a newer Alpine release comes out, change the version in the `FROM` line, run the tests (`python3 -m unittest discover -s tests`), and build the image once locally before tagging a release.
 

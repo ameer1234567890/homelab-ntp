@@ -4,6 +4,7 @@ os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import app
+import demodata
 from sourcehistory import SourceHistory
 
 T0 = 1_800_000_000.0   # fixed "now" so tests are deterministic
@@ -157,16 +158,16 @@ class Endpoint(unittest.TestCase):
 
 class DemoData(unittest.TestCase):
     def test_the_pool_server_is_the_odd_one_out_in_the_demo(self):
-        h = SourceHistory(None); app.seed_demo_source_history(h, now=T0)
+        h = SourceHistory(None); demodata.seed_demo_source_history(h, now=T0)
         med = {k: sorted(v for _, v in d)[len(d) // 2] for k, d in h.series.items()}
         self.assertEqual(max(med, key=lambda k: abs(med[k])), "us.pool.ntp.org"); self.assertEqual(len(h.series), 5)
     def test_demo_polls_between_measurements_do_not_add_points(self):
-        h = SourceHistory(None); app.seed_demo_source_history(h, now=T0 + 1000); n = h.count()
+        h = SourceHistory(None); demodata.seed_demo_source_history(h, now=T0 + 1000); n = h.count()
         for dt in (1000, 1002, 1004, 1006):                            # t just after the last seeded measurement, polled every 2 s
-            for s in app.demo.__globals__["DEMO_SOURCES"]:
-                t = T0 + dt; t_rx = app.demo_measured(s, t)
+            for s in demodata.DEMO_SOURCES:
+                t = T0 + dt; t_rx = demodata.demo_measured(s, t)
                 key = {"162.159.200.1": "time.cloudflare.com", "216.239.35.0": "time.google.com", "185.125.190.57": "us.pool.ntp.org"}.get(s, s)
-                h.observe(t, [src(key, int(t - t_rx), app.demo_src_offset(s, t_rx))])
+                h.observe(t, [src(key, int(t - t_rx), demodata.demo_src_offset(s, t_rx))])
         self.assertEqual(h.count(), n)
 
 def _page():

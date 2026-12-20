@@ -5,6 +5,7 @@ from unittest import mock
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import alerts, app, sourcenames
+import chrony
 from sourcenames import decorate, is_ip, join_names, provider_name
 
 
@@ -90,8 +91,8 @@ class AppBase(unittest.TestCase):
         d = tempfile.mkdtemp()
         mock.patch.object(app, "SOURCE_NAMES_FILE", os.path.join(d, "s.json")).start()
         mock.patch.object(app, "DEMO", False).start(); mock.patch.object(app, "log").start()
-        for dct in (app.source_names, app.HOST_CACHE): dct.clear()
-        app.HOSTS_AT[0] = app.HOSTS_BACKOFF[0] = 0.0
+        for dct in (app.source_names, chrony.HOST_CACHE): dct.clear()
+        chrony.HOSTS_AT[0] = chrony.HOSTS_BACKOFF[0] = 0.0
     def tearDown(self): mock.patch.stopall()
     def saved(self, f):
         with open(f) as fh: return json.load(fh)
@@ -106,44 +107,44 @@ class HostLookup(AppBase):
                 if fail: raise fail
                 return self.rows(*(host_names or ip_names))
             return self.rows(*ip_names)
-        return calls, mock.patch.object(app, "chronyc", side_effect=fake)
+        return calls, mock.patch.object(chrony, "chronyc", side_effect=fake)
     def test_names_asked_once_then_served_from_cache(self):
         rows = self.rows("1.1.1.1", "2.2.2.2"); calls, p = self.run_with(["1.1.1.1", "2.2.2.2"], ["time.cloudflare.com", "time.google.com"])
         with p:
-            for _ in range(5): hosts = app.source_hosts(rows)
+            for _ in range(5): hosts = chrony.source_hosts(rows)
         self.assertEqual(calls.count(True), 1); self.assertEqual(hosts, {"1.1.1.1": "time.cloudflare.com", "2.2.2.2": "time.google.com"})
     def test_a_new_source_triggers_an_immediate_lookup(self):
         calls, p = self.run_with(["1.1.1.1", "9.9.9.9"], ["time.cloudflare.com", "quad9.example"])
         with p:
-            app.HOST_CACHE["1.1.1.1"] = "time.cloudflare.com"; app.HOSTS_AT[0] = app.time.time()
-            hosts = app.source_hosts(self.rows("1.1.1.1", "9.9.9.9"))
+            chrony.HOST_CACHE["1.1.1.1"] = "time.cloudflare.com"; chrony.HOSTS_AT[0] = app.time.time()
+            hosts = chrony.source_hosts(self.rows("1.1.1.1", "9.9.9.9"))
         self.assertEqual(calls.count(True), 1); self.assertEqual(hosts["9.9.9.9"], "quad9.example")
     def test_refreshed_every_minute(self):
         rows = self.rows("1.1.1.1"); calls, p = self.run_with(["1.1.1.1"], ["a.example"])
         with p:
-            app.source_hosts(rows); app.source_hosts(rows)
-            app.HOSTS_AT[0] -= 61; app.source_hosts(rows)
+            chrony.source_hosts(rows); chrony.source_hosts(rows)
+            chrony.HOSTS_AT[0] -= 61; chrony.source_hosts(rows)
         self.assertEqual(calls.count(True), 2)
     def test_unsupported_chrony_is_not_asked_again_for_a_minute_and_does_not_break(self):
         rows = self.rows("1.1.1.1"); calls, p = self.run_with(["1.1.1.1"], fail=RuntimeError("chronyc sources failed: invalid option -- 'N'"))
         with p:
-            for _ in range(4): hosts = app.source_hosts(rows)
+            for _ in range(4): hosts = chrony.source_hosts(rows)
         self.assertEqual((calls.count(True), hosts), (1, {}))
     def test_unsupported_chrony_is_asked_again_after_the_backoff_ends(self):
         rows = self.rows("1.1.1.1"); calls, p = self.run_with(["1.1.1.1"], fail=RuntimeError("invalid option"))
         with p:
-            app.source_hosts(rows); app.source_hosts(rows); app.HOSTS_BACKOFF[0] -= 61; app.source_hosts(rows)
+            chrony.source_hosts(rows); chrony.source_hosts(rows); chrony.HOSTS_BACKOFF[0] -= 61; chrony.source_hosts(rows)
         self.assertEqual(calls.count(True), 2)
     def test_racy_lookup_keeps_old_names_and_retries_next_poll(self):
-        app.HOST_CACHE["1.1.1.1"] = "time.cloudflare.com"; app.HOSTS_AT[0] = 0.0
+        chrony.HOST_CACHE["1.1.1.1"] = "time.cloudflare.com"; chrony.HOSTS_AT[0] = 0.0
         calls, p = self.run_with(["1.1.1.1"], ["time.cloudflare.com", "x.example"])   # answer has one source too many
-        with p: hosts = app.source_hosts(self.rows("1.1.1.1")); app.source_hosts(self.rows("1.1.1.1"))
+        with p: hosts = chrony.source_hosts(self.rows("1.1.1.1")); chrony.source_hosts(self.rows("1.1.1.1"))
         self.assertEqual(hosts["1.1.1.1"], "time.cloudflare.com"); self.assertEqual(calls.count(True), 2)    # not marked as done, so it asks again
     def test_cache_is_pruned_of_vanished_sources(self):
-        for i in range(250): app.HOST_CACHE[f"10.0.{i // 250}.{i}"] = "old"
-        app.HOSTS_AT[0] = 0.0; calls, p = self.run_with(["1.1.1.1"], ["new.example"])
-        with p: app.source_hosts(self.rows("1.1.1.1"))
-        self.assertLess(len(app.HOST_CACHE), 10); self.assertEqual(app.HOST_CACHE["1.1.1.1"], "new.example")
+        for i in range(250): chrony.HOST_CACHE[f"10.0.{i // 250}.{i}"] = "old"
+        chrony.HOSTS_AT[0] = 0.0; calls, p = self.run_with(["1.1.1.1"], ["new.example"])
+        with p: chrony.source_hosts(self.rows("1.1.1.1"))
+        self.assertLess(len(chrony.HOST_CACHE), 10); self.assertEqual(chrony.HOST_CACHE["1.1.1.1"], "new.example")
 
 class ReadChrony(AppBase):
     def test_sources_get_host_and_stats_are_joined_by_ip_with_numeric_flags(self):
@@ -155,7 +156,7 @@ class ReadChrony(AppBase):
         def fake(*a, numeric=False, original=False):
             calls.append((a[0], numeric, original))
             return [l.split(",") for l in outputs[a[0] + "_names" if original else a[0]]]
-        with mock.patch.object(app, "chronyc", side_effect=fake): out = app.read_chrony()
+        with mock.patch.object(chrony, "chronyc", side_effect=fake): out = chrony.read_chrony()
         by = {s["name"]: s for s in out["sources"]}
         self.assertEqual((by["162.159.200.1"]["host"], by["GPS"]["host"]), ("time.cloudflare.com", "GPS")); self.assertEqual(by["162.159.200.1"]["stats"]["np"], 24)
         self.assertEqual(out["tracking"]["refid"], "GPS"); self.assertEqual(out["warnings"], [])

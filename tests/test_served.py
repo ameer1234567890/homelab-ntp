@@ -5,6 +5,7 @@ from unittest import mock
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import app, served
+import demodata
 from served import Served
 
 T0 = 1_800_000_000 - (1_800_000_000 % 60)      # a whole minute, a fixed "now"
@@ -152,7 +153,7 @@ class Endpoint(unittest.TestCase):
 
 class Demo(unittest.TestCase):
     def test_seed_gives_sensible_nested_intervals_and_more_than_30_days(self):
-        sv = Served(None); app.seed_demo_served(sv, now=T0); w = sv.windows(T0)
+        sv = Served(None); demodata.seed_demo_served(sv, now=T0); w = sv.windows(T0)
         self.assertTrue(0 < w["1h"][0] < w["24h"][0] < w["7d"][0] < w["30d"][0] < w["forever"][0]); self.assertGreater(sv.base[0], 0)
 
 

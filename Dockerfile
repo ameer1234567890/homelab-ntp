@@ -1,7 +1,7 @@
 FROM alpine:3.25
 RUN apk add --no-cache python3 chrony gpsd tzdata
 WORKDIR /app
-COPY app.py supervisor.py alerts.py events.py served.py sourcehistory.py sourcenames.py ./
+COPY app.py supervisor.py alerts.py chrony.py demodata.py events.py httpapi.py served.py sourcehistory.py sourcenames.py ./
 COPY static ./static
 COPY config/chrony.conf /etc/chrony/chrony.conf
 # Set by the release workflow (see README, "Version"); plain local builds show "dev".

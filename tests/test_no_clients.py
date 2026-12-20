@@ -6,6 +6,8 @@ os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import app
+import demodata
+import chrony
 
 TRACKING = "A9FEA001,GPS,1,1700000000.0,-0.000002,-0.000001,0.000003,-4.2,0.001,0.01,0.0001,0.0002,16.0,Normal"
 def _page():
@@ -24,10 +26,10 @@ class Poll(unittest.TestCase):
             asked.append(a[0])
             out = {"tracking": [TRACKING], "sources": ["#,*,GPS,0,4,377,3,0,0,0"], "sourcestats": [], "activity": ["1,0,0,0,0"], "serverstats": ["1,0,0,0"]}[a[0]]
             return [r.split(",") for r in out]                    # chronyc() returns split CSV rows
-        with mock.patch.object(app, "chronyc", side_effect=run): out = app.read_chrony()
+        with mock.patch.object(chrony, "chronyc", side_effect=run): out = chrony.read_chrony()
         self.assertNotIn("clients", asked); self.assertEqual(set(asked), {"activity", "serverstats", "sources", "sourcestats", "tracking"})      # (`sources` is asked twice: addresses, then configured hostnames)
         self.assertNotIn("clients", out)
-    def test_the_demo_has_no_clients(self): self.assertNotIn("clients", app.demo()[0])
+    def test_the_demo_has_no_clients(self): self.assertNotIn("clients", demodata.demo(True, app.GNSS)[0])
 
 class Http(unittest.TestCase):
     @classmethod

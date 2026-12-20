@@ -22,7 +22,7 @@ class ChartMarkers(unittest.TestCase):
         a.update({"sync": "x", "gps": "y", "falseticker:z": "w", "offset": "o", "sats": "s"})
         self.assertEqual(set(self.seen), {"sync", "gps", "falseticker", "offset", "sats"})                                  # alert categories become event kinds
     def test_non_clock_events_stay_off_the_chart(self):
-        src = read("app.py") + read("alerts.py")
+        src = read("app.py") + read("alerts.py") + read("httpapi.py")                              # where events are recorded
         for kind in ("telegram", "security", "events"):
             self.assertNotIn(kind, self.kinds_on_the_page())
             self.assertRegex(src, rf'"{kind}"')                                                            # ...and they do exist, so excluding them is a decision, not an accident

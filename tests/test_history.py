@@ -3,6 +3,7 @@ import json, os, sys, tempfile, unittest
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import app
+import demodata
 from app import History
 
 T0 = 1_800_000_000.0   # fixed "now" so tests are deterministic
@@ -78,7 +79,7 @@ class Query(unittest.TestCase):
 
 class Demo(unittest.TestCase):
     def test_seed_fills_24h(self):
-        h = History(None, 10); app.seed_demo_history(h, now=T0)
+        h = History(None, 10); demodata.seed_demo_history(h, now=T0)
         self.assertEqual(len(h.samples), 8640); self.assertGreater(len(h.query(86400, now=T0)["points"]), 300)
 
 if __name__ == "__main__": unittest.main()

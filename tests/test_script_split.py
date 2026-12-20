@@ -5,6 +5,7 @@ os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 import app
+import httpapi
 
 def read(name):
     with open(os.path.join(ROOT, "static", name), encoding="utf-8") as fh: return fh.read()
@@ -55,7 +56,7 @@ class Serving(unittest.TestCase):
         for p in ("/static/app.js", "/app.js/", "/APP.JS", "/../app.py", "/app.js%00.png"): self.assertEqual(self.get(p)[0], 404, p)
     def test_the_page_names_the_script_it_is_served(self): self.assertIn(TAG, self.get("/")[2].decode("utf-8"))
     def test_it_is_in_the_whitelist_apart_from_the_cached_assets(self):
-        self.assertEqual(app.SCRIPTS, {"/app.js": ("app.js", "text/javascript; charset=utf-8")}); self.assertNotIn("/app.js", app.ASSETS)
+        self.assertEqual(httpapi.SCRIPTS, {"/app.js": ("app.js", "text/javascript; charset=utf-8")}); self.assertNotIn("/app.js", httpapi.ASSETS)
 
 class Packaging(unittest.TestCase):
     def test_the_image_copies_the_whole_static_folder_so_the_script_ships(self):
