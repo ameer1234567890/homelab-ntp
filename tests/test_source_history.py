@@ -171,9 +171,9 @@ class DemoData(unittest.TestCase):
         self.assertEqual(h.count(), n)
 
 def _page():
-    """The dashboard as the browser receives it: the markup (index.html) plus its script (app.js)."""
+    """The dashboard as the browser receives it: the markup (index.html), its script (app.js) and its styles (style.css)."""
     out = []
-    for name in ("index.html", "app.js"):
+    for name in ("index.html", "app.js", "style.css"):
         with open(os.path.join(ROOT, "static", name), encoding="utf-8") as fh: out.append(fh.read())
     return "\n".join(out)
 

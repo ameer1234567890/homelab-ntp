@@ -230,7 +230,7 @@ Set these under `environment:` in `docker-compose.yml`.
 
 History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 KB). It is held in memory and appended to `history.jsonl` in `DATA_DIR` every 30 seconds and when the container stops. **Data older than 24 hours is removed automatically**: it is dropped from memory as soon as it expires, and the file is rewritten without it at startup and then whenever it holds expired samples (checked at most every 15 minutes), so the file never holds much more than 24 hours. Each time source's offsets (the per-source chart) are kept the same way in `source-history.jsonl`: one line per measurement rather than per poll, so far fewer lines than samples (with five sources, a GPS measured every 16 s and four internet or LAN servers, about 10,000 lines or 340 KB for the full 24 hours), with the same 24-hour limit and clean-up. The rewrite goes through a temporary file and is atomic, so a crash cannot corrupt it. Writes are batched to be gentle on SD cards. If the process is killed abruptly rather than stopped, up to the last 30 seconds of samples is lost. **Keep `./chrony-state` mounted at `/var/lib/chrony` (as in the compose file)**: that folder is what survives the container being recreated. If the data folder is not on a mounted volume, the log prints a warning at startup and the dashboard shows a notice under the chart.
 
-`supervisor.py` starts gpsd, then chronyd, then the dashboard. The dashboard polls `chronyc -c` (tracking, sources, sourcestats, activity, serverstats) and reads gpsd's JSON stream directly, then serves a static page (one HTML file and one script, `app.js`) plus a small JSON API. It asks chronyc for numeric addresses (`-n`), so no reverse-DNS lookups happen on each poll, and looks up the configured hostnames (`-N`) only when a new source appears and once a minute.
+`supervisor.py` starts gpsd, then chronyd, then the dashboard. The dashboard polls `chronyc -c` (tracking, sources, sourcestats, activity, serverstats) and reads gpsd's JSON stream directly, then serves a static page (an HTML file, `style.css` and `app.js`; the last two are served uncached so they always match the page) plus a small JSON API. It asks chronyc for numeric addresses (`-n`), so no reverse-DNS lookups happen on each poll, and looks up the configured hostnames (`-N`) only when a new source appears and once a minute.
 
 ### HTTP API
 
@@ -364,8 +364,9 @@ events.py        Persistent event log behind the Events panel
 served.py        Persistent NTP request counts behind the 1h/24h/7d/30d/Forever selector
 sourcehistory.py per-source offset history behind the Offset by time source chart (the request rate chart reads the counter in served.py)
 sourcenames.py   friendly source names: provider catalog, name matching, display rules
-static/index.html  the page: markup and CSS, plus a 3-line inline script that applies the saved theme before first paint
-static/app.js      the dashboard's JavaScript (no build step, no libraries), served uncached so it always matches the page
+static/index.html  the page's markup, plus a 3-line inline script that applies the saved theme before first paint
+static/style.css   the page's styles: light and dark theme as CSS variables, responsive rules
+static/app.js      the dashboard's JavaScript (no build step, no libraries)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
 tests/           unit tests (chrony parsing, poller, history, per-source history, alerts, HTTP API, source names)
 config/chrony.conf default chrony config baked into the image
