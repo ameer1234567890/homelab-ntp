@@ -21,7 +21,7 @@ function syncHelp(th){th=th&&th.warn_ms>0&&th.bad_ms>th.warn_ms?th:SYNC_DEFAULT;
 function dur(s){const a=Math.abs(s);if(a<1e-6)return[(s*1e9).toFixed(0),'ns'];if(a<1e-3)return[(s*1e6).toFixed(2),'µs'];if(a<1)return[(s*1e3).toFixed(3),'ms'];return[s.toFixed(3),'s']}
 const dstr=s=>dur(s).join(' ');
 const num=n=>Number(n||0).toLocaleString();
-let last=null,editing=null,status=null,connErr=null,stale=false,srvSkew=null;   // srvSkew: server clock minus browser clock, seconds, measured on every status fetch
+let editing=null,status=null,connErr=null,stale=false,srvSkew=null;   // srvSkew: server clock minus browser clock, seconds, measured on every status fetch
 // The server's time. Timestamps in the status (updated, error_since) are the server's, so ages must be measured against the server's
 // clock: a browser clock that is off would otherwise make fresh data look stale (or stale data look fresh). Before the first response
 // there is no measurement yet and the browser's clock is all there is.
@@ -87,7 +87,6 @@ function render(d){
   const a=c.activity||{};
   $('act').innerHTML=a.online==null?'':`${a.online} online · ${a.offline} offline`+(a.burst_online+a.burst_offline>0?` · ${a.burst_online+a.burst_offline} bursting`:'')
     +` · <span class="${a.unresolved?'unres':''}" title="Sources whose hostname DNS has not resolved yet. Chrony keeps retrying; if this stays above 0, check DNS from the container.">${a.unresolved} unresolved</span>`;
-  last=d;
 }
 
 // What gpsd says it is talking to; hover for the full chip/firmware strings
@@ -533,7 +532,7 @@ function drawRate(){
   for(let t=Math.ceil((x0-tzo)/step)*step+tzo;t<=x1;t+=step){const px=X(t);if(px<L+18||px>w-R-18)continue;
     x.beginPath();x.moveTo(px,T);x.lineTo(px,h-B);x.stroke();x.fillText(tfmt(t,step>=86400?{month:'short',day:'numeric'}:{hour:'2-digit',minute:'2-digit'}),px,h-6)}
   x.save();x.beginPath();x.rect(L,0,w-L-R,h-B+1);x.clip();
-  const gap=(RR.bucket||60)*2.5,line=(i,col,wd,fill)=>{let open=false,prev=null;x.strokeStyle=col;x.lineWidth=wd;x.lineJoin='round';
+  const gap=(RR.bucket||60)*2.5,line=(i,col,wd)=>{let open=false,prev=null;x.strokeStyle=col;x.lineWidth=wd;x.lineJoin='round';
     pts.forEach(p=>{if(prev&&p[0]-prev[0]>gap){if(open)x.stroke();open=false}if(!open){x.beginPath();x.moveTo(X(p[0]),Y(p[i]));open=true}else x.lineTo(X(p[0]),Y(p[i]));prev=p});if(open)x.stroke()};
   x.beginPath();x.moveTo(X(pts[0][0]),Y(0));pts.forEach(p=>x.lineTo(X(p[0]),Y(p[1])));x.lineTo(X(pts[pts.length-1][0]),Y(0));x.closePath();x.globalAlpha=.12;x.fillStyle='#2563eb';x.fill();x.globalAlpha=1;
   line(1,'#2563eb',1.6);line(2,'#e11d48',1.2);
@@ -542,7 +541,6 @@ function drawRate(){
   if(rHover!=null){const t=x0+(rHover-L)/(w-L-R)*(x1-x0);let b=pts[0];pts.forEach(p=>{if(Math.abs(p[0]-t)<Math.abs(b[0]-t))b=p});
     x.strokeStyle=css('--mute');x.lineWidth=1;x.setLineDash([3,3]);x.beginPath();x.moveTo(X(b[0]),T);x.lineTo(X(b[0]),h-B);x.stroke();x.setLineDash([]);
     x.beginPath();x.arc(X(b[0]),Y(b[1]),4,0,7);x.fillStyle=css('--card');x.fill();x.strokeStyle='#2563eb';x.lineWidth=2;x.stroke();
-    const half=(RR.bucket||60)/2;
     tip.innerHTML=`<div class="tt">${tfmt(b[0],RR.span>172800?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit',second:(RR.bucket||60)<60?'2-digit':undefined})}</div>`
       +`<div class="tr"><span><i style="background:#2563eb"></i>Requests</span><b>${fmtRate(b[1])}/s</b></div><div class="tr"><span><i style="background:#e11d48"></i>Dropped</span><b>${fmtRate(b[2])}/s</b></div>`
       +((RR.bucket||60)>60?`<div class="foot">average over ${Math.round((RR.bucket||60)/60)} min</div>`:'');

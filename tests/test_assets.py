@@ -3,7 +3,6 @@ import os, struct, sys, tempfile, unittest
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
-import app
 import httpapi
 
 class Assets(unittest.TestCase):

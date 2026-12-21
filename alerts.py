@@ -5,7 +5,7 @@ Three parts, each testable on its own:
   Alerts      debounces that into problem / reminder / recovered messages, remembers what is active across restarts
   Telegram    delivers messages: queued, retried with backoff (the internet may be down exactly when sync is lost)
 """
-import html, json, math, os, queue, re, threading, time, urllib.error, urllib.request
+import html, json, os, queue, re, threading, time, urllib.error, urllib.request
 
 
 def secret(name, default=""):

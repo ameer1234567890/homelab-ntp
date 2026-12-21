@@ -201,7 +201,7 @@ class IncrementalWindows(unittest.TestCase):
         s.windows(T0); s.buckets = Counting(s.buckets); Counting.scans = 0                                           # warm: the first read builds the sums
         t = T0
         for i in range(300):                                                                                         # every poll adds requests and time moves on, crossing many minute boundaries
-            t += 10; s.observe((i * 3, 0, 0), now=t); w = s.windows(t)
+            t += 10; s.observe((i * 3, 0, 0), now=t); s.windows(t)
         self.assertEqual(Counting.scans, 0, "windows() must not pass over all buckets once the sums exist")
         s.buckets = dict(s.buckets); self.check(s, t)                                                                # ...and the cheap answer is still the right one
 

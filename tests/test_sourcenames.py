@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import alerts, app, sourcenames
+import alerts, app
 import chrony
 from sourcenames import decorate, is_ip, join_names, provider_name
 
@@ -84,7 +84,6 @@ class Decorate(unittest.TestCase):
 
 
 TRACK = "A9FEA001,GPS,1,1700000000.0,-0.000002,-0.000001,0.000003,-4.2,0.001,0.01,0.0001,0.0002,16.0,Normal"
-def csv(*lines): return list(lines)
 
 class AppBase(unittest.TestCase):
     def setUp(self):

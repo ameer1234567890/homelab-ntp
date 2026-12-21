@@ -23,8 +23,8 @@ button.pill:focus-visible{outline:2px solid var(--acc)}
 button.t{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;width:36px;height:36px;cursor:pointer;font-size:16px;box-shadow:var(--shadow)}
 .grid{display:grid;gap:14px;grid-template-columns:repeat(12,1fr)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:var(--shadow);min-width:0}
-.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
-@media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 6}}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c8{grid-column:span 8}.c12{grid-column:span 12}
+@media(max-width:900px){.c3,.c4,.c8{grid-column:span 6}}
 @media(max-width:600px){.grid>*{grid-column:span 12!important}}
 .lbl{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px;display:flex;justify-content:space-between}
 .big{font-size:30px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
@@ -95,8 +95,8 @@ dialog#pwDlg::backdrop{background:rgba(0,0,0,.45)}
 .evbad{color:var(--bad)}
 footer#foot{margin-top:22px;text-align:center;font-size:12px;color:var(--mute)}footer#foot a{color:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:2px}footer#foot a:hover{color:var(--ink)}
 .pager{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;margin-top:10px;font-size:12px;color:var(--mute)}
-.pager button,.pager select{font:inherit;font-size:12px;color:var(--ink);background:var(--chip);border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
-.pager button:disabled{opacity:.4;cursor:default}.pager button:focus-visible,.pager select:focus-visible{outline:2px solid var(--acc)}
+.pager button{font:inherit;font-size:12px;color:var(--ink);background:var(--chip);border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
+.pager button:disabled{opacity:.4;cursor:default}.pager button:focus-visible{outline:2px solid var(--acc)}
 
 .ned{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap;white-space:normal}
 .ned .danger{background:var(--bad);border-color:var(--bad);color:#fff;font-weight:600}

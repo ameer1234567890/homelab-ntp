@@ -1,10 +1,9 @@
 """Times: event text carries ISO UTC and the page shows it locally; Telegram uses the container's zone (TZ), with the zone's name."""
-import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
-from unittest import mock
+import json, os, shutil, subprocess, sys, tempfile, time, unittest
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
-import alerts, app, events
+import alerts, events
 import demodata
 
 
@@ -80,7 +79,6 @@ class OnThePage(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         h = read("static", "index.html") + "\n" + read("static", "app.js") + "\n" + read("static", "style.css")
-        a, b = h.index("function when(t)"), h.index("function dur(s){") if "function dur(s){" in h else None
         cls.code = h[h.index("function when(t)"):h.index("\n", h.index("function when(t)"))] + "\n" + h[h.index("// Times written inside event text"):h.index("function localTimes") ] \
             + h[h.index("function localTimes"):h.index("\n", h.index(".replace(OLD_T"))]
     def js(self, expr, tz="Asia/Kolkata"):

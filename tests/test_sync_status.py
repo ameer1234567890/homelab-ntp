@@ -1,5 +1,5 @@
 """Sync status label (green / amber / red) and its configurable limits SYNC_WARN_MS / SYNC_BAD_MS."""
-import http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, unittest
+import http.client, json, os, shutil, subprocess, sys, tempfile, threading, unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
 os.environ["DATA_DIR"] = tempfile.mkdtemp()

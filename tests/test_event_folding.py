@@ -136,8 +136,8 @@ class Persistence(unittest.TestCase):
         self.assertTrue(any(l.get("del") and l["id"] == r["id"] for l in self.lines()))                                      # the deletion is in the file...
         self.assertEqual([e["title"] for e in EventLog(self.path).query()], [BAD + " — flapped 2 times"])                   # ...and honoured on load
     def test_ids_keep_growing_after_a_restart_even_if_the_newest_row_was_folded_away(self):
-        ev = EventLog(self.path); down(ev, T0); up(ev, T0 + 3 * MIN); down(ev, T0 + 10 * MIN); old_rev = ev.rev
-        again = EventLog(self.path); self.assertEqual(again.rev, old_rev - 1 if False else again.rev); new = again.add("error", "chrony", "x", "", t=T0 + 11 * MIN)
+        ev = EventLog(self.path); down(ev, T0); up(ev, T0 + 3 * MIN); down(ev, T0 + 10 * MIN)
+        again = EventLog(self.path); new = again.add("error", "chrony", "x", "", t=T0 + 11 * MIN)
         self.assertGreater(new["id"], max(e["id"] for e in again.query() if e["id"] != new["id"]))
         self.assertNotIn(new["id"], {l.get("id") for l in self.lines()[:-1]})                                               # (no id is ever reused)
     def test_the_file_is_tidied_at_startup(self):

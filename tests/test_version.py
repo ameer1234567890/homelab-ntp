@@ -1,5 +1,5 @@
 """Version in the footer: set by the release workflow from the git tag, passed through the Dockerfile, served in /api/status."""
-import http.client, json, os, re, subprocess, sys, tempfile, threading, unittest
+import http.client, json, os, subprocess, sys, tempfile, threading, unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
