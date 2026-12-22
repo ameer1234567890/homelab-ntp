@@ -18,6 +18,7 @@ services:
       # - EVENT_FLAP_MINUTES=30      # a problem that recovers and returns within 30 min is folded into one "flapped N times" event (0 = never fold)
       # - ALERT_OFFSET_MS=5          # Telegram/Events alert when the clock is more than 5 ms off (also switches that alert on)
       # - ALERT_MIN_SATS=5           # ...and when fewer than 5 GPS satellites are used
+      # - ALLOWED_FRAME_ANCESTORS=https://ha.example.lan:8123   # let Home Assistant / Homepage embed the dashboard in an iframe (default: only itself)
       # - ALERT_SPIKE_FACTOR=3       # ...and when the request rate reaches 3x its usual level (also switches that alert on)
       # - ALERT_SPIKE_MIN_RPS=20     # ...but only from this many requests per second (default 5)
       # - SYNC_WARN_MS=1             # Sync status turns amber from this offset (ms)...

@@ -3,10 +3,46 @@
 This module knows how to speak HTTP and nothing else. It reaches the application (state, stores, settings, alert wiring) only through
 `self.ctx`, which app.py binds with make_handler(), so it never imports the application and can be read on its own.
 """
-import html, json, os, time
+import base64, hashlib, html, json, os, re, time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 import events
+
+# ---- security headers ----
+# Sent with every response. The page itself also gets a Content-Security-Policy (see page_csp).
+SECURITY_HEADERS = (("X-Content-Type-Options", "nosniff"),        # a browser must not guess that JSON or a script is something else
+                    ("Referrer-Policy", "no-referrer"))             # a link out of the dashboard does not reveal where it is hosted
+
+# one origin allowed to embed the dashboard in a frame: scheme://host with an optional leading *. and an optional port
+_FRAME_ORIGIN = re.compile(r"^[a-z][a-z0-9+.-]*://(?:\*\.)?(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(?::(?:\d{1,5}|\*))?$")
+
+def frame_policy(value):
+    """Who may show the dashboard in a frame (ALLOWED_FRAME_ANCESTORS): -> (CSP source list, X-Frame-Options value or None, rejected words).
+    Words are separated by spaces or commas: self, none, * or an origin such as https://ha.example.lan:8123. Anything else is rejected (it would
+    end up in a response header). A value with any mistake in it is ignored as a whole and the default applies, never half of it: a typo must not
+    be able to leave a stray * behind. Empty means only this site itself ('self'). X-Frame-Options cannot express a list, so it is sent only for
+    the two cases it can (it would otherwise contradict the CSP, and the browser applies both)."""
+    words = [w.strip("'\"") if w.strip("'\"").lower() in ("self", "none") else w for w in re.split(r"[\s,]+", (value or "").strip()) if w]
+    rejected = [w for w in words if w.lower() not in ("self", "none", "*") and not _FRAME_ORIGIN.match(w)]
+    if rejected: return "'self'", "SAMEORIGIN", rejected
+    if any(w.lower() == "none" for w in words): return "'none'", "DENY", rejected
+    if "*" in words: return "*", None, rejected
+    sources = ["'self'" if w.lower() == "self" else w for w in dict.fromkeys(words)]
+    if not sources: return "'self'", "SAMEORIGIN", rejected
+    return " ".join(sources), ("SAMEORIGIN" if sources == ["'self'"] else None), rejected
+
+def inline_script_hashes(page):
+    """CSP hashes ('sha256-...') of the page's inline <script> elements, computed from the file itself so they cannot drift out of date.
+    A hash covers the exact text between the tags. Scripts loaded with src= are covered by 'self' instead."""
+    return ["'sha256-%s'" % base64.b64encode(hashlib.sha256(m.group(1)).digest()).decode()
+            for m in re.finditer(rb"<script(?![^>]*\ssrc\s*=)[^>]*>(.*?)</script>", page, re.S | re.I) if m.group(1).strip()]
+
+def page_csp(page, frame_sources="'self'"):
+    """The Content-Security-Policy for the page (bytes of index.html). Everything comes from this server and nothing is evaluated: scripts are the
+    external file plus the page's own inline script(s) by hash; styles are the external file, and only style="" attributes may be inline (the page
+    sets colours and bar heights that way); no plugins, no <base>, no form posts."""
+    return "; ".join(["default-src 'self'", "script-src " + " ".join(["'self'"] + inline_script_hashes(page)), "style-src 'self'", "style-src-attr 'unsafe-inline'",
+                      "img-src 'self'", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors " + frame_sources])
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -20,9 +56,11 @@ PAGE_FILES = {"/app.js": ("app.js", "text/javascript; charset=utf-8"),         #
 class Handler(BaseHTTPRequestHandler):
     ctx = None      # the application (its module): state, stores and settings, read at request time. Bound by make_handler().
     def log_message(self, *a): pass
-    def send(self, code, body, ctype, cache="no-store"):
+    def send(self, code, body, ctype, cache="no-store", headers=()):
         self.send_response(code); self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", cache); self.end_headers()
+        self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", cache)
+        for name, value in SECURITY_HEADERS + tuple(headers): self.send_header(name, value)
+        self.end_headers()
         self.wfile.write(body)
     def csrf_problem(self):
         """Returns (status, message) if a state-changing request looks cross-site, else None."""
@@ -111,7 +149,10 @@ class Handler(BaseHTTPRequestHandler):
             # never cached, so a copy cached from before an upgrade would run or style new markup wrongly: they are fetched fresh every time, like the page.
             return self.send(200, body, ctype, cache="no-store" if p in PAGE_FILES else "public, max-age=86400")
         if p in ("/", "/index.html"):
-            with open(os.path.join(STATIC, "index.html"), "rb") as fh: return self.send(200, fh.read(), "text/html; charset=utf-8")
+            with open(os.path.join(STATIC, "index.html"), "rb") as fh: page = fh.read()
+            headers = [("Content-Security-Policy", page_csp(page, self.ctx.FRAME_SOURCES))]
+            if self.ctx.FRAME_XFO: headers.append(("X-Frame-Options", self.ctx.FRAME_XFO))      # for browsers that predate frame-ancestors
+            return self.send(200, page, "text/html; charset=utf-8", headers=headers)
         self.send(404, b"not found", "text/plain")
 
 

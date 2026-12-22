@@ -12,6 +12,8 @@ GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT"
 POLL = float(os.environ.get("POLL_SECONDS", 2))
 # extra browser origins allowed to POST, e.g. "https://ntp.example.lan" (needed behind a reverse proxy that rewrites Host)
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in os.environ.get("ALLOWED_ORIGINS", "").split(",") if o.strip()}
+# who may show the dashboard in a frame (Home Assistant, Homepage...): the CSP source list and the matching X-Frame-Options, see httpapi.frame_policy
+FRAME_SOURCES, FRAME_XFO, _frame_rejected = httpapi.frame_policy(os.environ.get("ALLOWED_FRAME_ANCESTORS", ""))
 DEMO = os.environ.get("DEMO") == "1"   # fake data ONLY when explicitly requested
 def _clean(name, pattern, limit):
     """An environment value that must match `pattern` and fit in `limit` characters (it ends up on the page and in links);
@@ -28,6 +30,7 @@ state = {"chrony": {}, "gps": {} if GPS_ENABLED else {"disabled": True}, "gps_en
 lock = threading.Lock()
 
 def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
+if _frame_rejected: log(f"ALLOWED_FRAME_ANCESTORS ignored, using 'self': cannot use {', '.join(map(repr, _frame_rejected))} (expected self, none, * or origins like https://ha.example.lan:8123)")
 
 def _env_ms(name, default):
     """A positive, finite number of milliseconds from the environment; the default (and a log line) if it is blank or not one."""
