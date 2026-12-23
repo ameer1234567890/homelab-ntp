@@ -3,10 +3,39 @@
 This module knows how to speak HTTP and nothing else. It reaches the application (state, stores, settings, alert wiring) only through
 `self.ctx`, which app.py binds with make_handler(), so it never imports the application and can be read on its own.
 """
-import base64, hashlib, html, json, os, re, time
+import base64, gzip, hashlib, html, json, os, re, time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 import events
+
+# ---- compression ----
+# Text compresses to about a third (the page, stylesheet and script go from 75 KB to 26 KB; the 24 h per-source history from 75 KB to 22 KB), so responses are
+# gzipped when the browser says it accepts it. Images are left alone (PNG and ICO barely shrink), and so is anything too small to be worth the extra header.
+COMPRESSIBLE = ("text/", "application/json", "application/javascript", "image/svg+xml")
+MIN_COMPRESS = 500        # bytes
+GZIP_LEVEL = 6            # 2.4 ms for the largest payload; level 9 gains about 1% for three times that
+
+def compressible(ctype): return ctype.lower().startswith(COMPRESSIBLE)
+
+def accepts_gzip(header):
+    """Does an Accept-Encoding header allow gzip? 'gzip' (or 'x-gzip') with a quality above 0 does; so does '*' unless gzip itself is refused with q=0."""
+    weights = {}
+    for part in (header or "").split(","):
+        coding, _, params = part.strip().partition(";")
+        coding = coding.strip().lower()
+        if not coding: continue
+        m = re.search(r"(?:^|;)\s*q\s*=\s*([^;\s]*)", params, re.I)
+        try: weights[coding] = float(m.group(1)) if m else 1.0
+        except ValueError: weights[coding] = 0.0                       # an unreadable weight is not an offer
+    weight = weights.get("gzip", weights.get("x-gzip", weights.get("*")))
+    return weight is not None and weight > 0
+
+def gzip_if_useful(body, ctype, accept_encoding):
+    """-> (body to send, True if it is gzipped). Compresses only text-like types of at least MIN_COMPRESS bytes for a client that accepts gzip, and
+    only keeps the result if it is smaller. mtime=0 so the same input always gives the same bytes."""
+    if len(body) < MIN_COMPRESS or not compressible(ctype) or not accepts_gzip(accept_encoding): return body, False
+    packed = gzip.compress(body, compresslevel=GZIP_LEVEL, mtime=0)
+    return (packed, True) if len(packed) < len(body) else (body, False)
 
 # ---- security headers ----
 # Sent with every response. The page itself also gets a Content-Security-Policy (see page_csp).
@@ -57,9 +86,14 @@ class Handler(BaseHTTPRequestHandler):
     ctx = None      # the application (its module): state, stores and settings, read at request time. Bound by make_handler().
     def log_message(self, *a): pass
     def send(self, code, body, ctype, cache="no-store", headers=()):
+        extra = []
+        if compressible(ctype):
+            extra.append(("Vary", "Accept-Encoding"))                  # on every such response, compressed or not, so a cache in between keeps the two apart
+            body, packed = gzip_if_useful(body, ctype, self.headers.get("Accept-Encoding"))
+            if packed: extra.append(("Content-Encoding", "gzip"))
         self.send_response(code); self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", cache)
-        for name, value in SECURITY_HEADERS + tuple(headers): self.send_header(name, value)
+        for name, value in SECURITY_HEADERS + tuple(headers) + tuple(extra): self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
     def csrf_problem(self):
