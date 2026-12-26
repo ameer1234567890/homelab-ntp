@@ -10,10 +10,10 @@ from sourcehistory import SourceHistory
 
 class Independence(unittest.TestCase):
     def test_the_leaf_modules_import_without_the_application(self):
-        out = subprocess.run([sys.executable, "-c", "import sys; import chrony, demodata, gpsd, httpapi; print('app' in sys.modules)"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        out = subprocess.run([sys.executable, "-c", "import sys; import chrony, demodata, gpsd, httpapi, watchdog; print('app' in sys.modules)"], cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertEqual((out.returncode, out.stdout.strip()), (0, "False"), out.stderr)
     def test_no_module_other_than_the_application_names_it(self):
-        for name in ("chrony.py", "demodata.py", "gpsd.py", "httpapi.py", "alerts.py", "events.py", "served.py", "sourcehistory.py", "sourcenames.py"):
+        for name in ("chrony.py", "demodata.py", "gpsd.py", "httpapi.py", "watchdog.py", "alerts.py", "events.py", "served.py", "sourcehistory.py", "sourcenames.py"):
             with open(os.path.join(ROOT, name), encoding="utf-8") as fh: text = fh.read()
             self.assertNotRegex(text, r"(?m)^\s*(import app\b|from app import)", name)
     def test_the_application_does_not_run_chronyc_itself_any_more(self):
@@ -28,7 +28,7 @@ class Binding(unittest.TestCase):
     def test_the_handler_serves_whatever_its_context_holds_when_the_request_arrives(self):
         class Store:                                                      # a stand-in for the history store: no application anywhere
             def query(self, span): return {"span": span, "points": [], "from": "the fake"}
-        ctx = SimpleNamespace(HIST_RANGES={"1h": 3600}, HISTORY=Store(), EVENTS=events.EventLog(None), poll_age=lambda: 0.0, HEALTH_MAX_AGE=30.0, ALERTS=SimpleNamespace(active=lambda: []))
+        ctx = SimpleNamespace(HIST_RANGES={"1h": 3600}, HISTORY=Store(), EVENTS=events.EventLog(None), poll_age=lambda: 0.0, stuck_for=lambda: None, HEALTH_MAX_AGE=30.0, ALERTS=SimpleNamespace(active=lambda: []))
         srv = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.make_handler(ctx)); threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             def get(path):

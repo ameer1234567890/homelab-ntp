@@ -173,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             levels = {x for x in q.get("level", [""])[0].split(",") if x in events.LEVELS}
             return self.send(200, json.dumps({"rev": self.ctx.EVENTS.rev, "events": self.ctx.EVENTS.query(limit, levels), "active": self.ctx.ALERTS.active()}).encode(), "application/json")
         if p == "/healthz":
+            stuck = self.ctx.stuck_for()
+            if stuck is not None: return self.send(503, f"stuck: the poll loop has not run for {stuck:.0f}s".encode(), "text/plain")
             age = self.ctx.poll_age()
             if age > self.ctx.HEALTH_MAX_AGE: return self.send(503, f"stale: no successful chrony poll for {age:.0f}s".encode(), "text/plain")
             return self.send(200, b"ok", "text/plain")

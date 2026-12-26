@@ -1,0 +1,43 @@
+"""A hung dashboard is restarted; one that only cannot read chrony is left alone."""
+import os, socket, sys, tempfile, threading, unittest
+from http.server import ThreadingHTTPServer
+from unittest import mock
+os.environ["DATA_DIR"] = tempfile.mkdtemp()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import app, watchdog
+
+class Decision(unittest.TestCase):
+    def setUp(self):
+        self.t = [0.0]; self.answer = "no answer"
+        self.dog = watchdog.Watchdog(1, log=lambda m: None, now=lambda: self.t[0], probe=lambda port: self.answer)
+    def check(self, after):
+        self.t[0] += after; return self.dog.should_restart()
+    def test_nothing_is_checked_during_the_grace_period(self): self.assertFalse(self.check(59)); self.assertEqual(self.dog.failures, 0)
+    def test_three_failures_in_a_row_restart_it(self): self.assertEqual([self.check(60), self.check(30), self.check(30)], [False, False, True])
+    def test_a_good_answer_starts_the_count_again(self):
+        self.check(60); self.check(30); self.answer = None; self.check(30); self.answer = "x"
+        self.assertEqual([self.check(30), self.check(30), self.check(30)], [False, False, True])
+    def test_a_restart_gets_a_new_grace_period(self):
+        self.check(60); self.check(30); self.check(30); self.dog.reset(); self.assertFalse(self.check(59)); self.assertEqual(self.dog.failures, 0)
+
+class Probe(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), app.H); cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+    @classmethod
+    def tearDownClass(cls): cls.srv.shutdown(); cls.srv.server_close()
+    def setUp(self):
+        mock.patch.object(app, "poll_age", return_value=0.0).start(); mock.patch.object(app, "_beat", [None]).start(); self.addCleanup(mock.patch.stopall)
+    def test_healthy(self): self.assertIsNone(watchdog.probe(self.port))
+    def test_chrony_being_unreadable_is_not_a_hang(self):
+        with mock.patch.object(app, "poll_age", return_value=9999.0): self.assertIsNone(watchdog.probe(self.port))
+    def test_a_stopped_poll_loop_is(self):
+        app._beat[0] = app.time.monotonic() - app.STUCK_AFTER - 5
+        self.assertTrue(watchdog.probe(self.port).startswith("stuck: "))
+    def test_a_server_that_never_answers_is(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); s.listen()
+            self.assertIn("no answer", watchdog.probe(s.getsockname()[1], timeout=0.2))
+
+if __name__ == "__main__": unittest.main()

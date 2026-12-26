@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Tiny init for homelab-ntp: runs gpsd, chronyd and the dashboard; restarts any that die."""
+"""Tiny init for homelab-ntp: runs gpsd, chronyd and the dashboard; restarts any that die,
+and a dashboard that hangs."""
 import os, shlex, shutil, signal, subprocess, sys, time
+import watchdog
 
 DEMO = os.environ.get("DEMO") == "1"
 GPS_DEVICE = os.environ.get("GPS_DEVICE", "/dev/ttyACM0")
@@ -49,9 +51,11 @@ else:
 services["dashboard"] = [sys.executable, "-u", os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")]
 
 procs, stopping = {}, False
+dog = watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)
 def start(n):
     log(f"starting {n}: {' '.join(services[n])}")
     procs[n] = subprocess.Popen(services[n])
+    if n == "dashboard": dog.reset()
 
 def stop(*_):
     global stopping; stopping = True
@@ -67,6 +71,12 @@ while not stopping:
         if p.poll() is not None and not stopping:
             log(f"{n} exited with {p.returncode}; restarting in 3s")
             time.sleep(3); start(n)
+    p = procs["dashboard"]
+    if not stopping and p.poll() is None and dog.should_restart():
+        log("dashboard is hung; stopping it so it can be restarted")
+        p.terminate()                          # lets it save its history
+        try: p.wait(8)
+        except subprocess.TimeoutExpired: p.kill(); p.wait()
 
 log("shutting down")
 for p in procs.values(): p.terminate()

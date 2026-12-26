@@ -428,6 +428,15 @@ HEALTH_MAX_AGE = max(30.0, 5 * POLL)
 _polled_at = [time.monotonic()]
 def poll_age(): return time.monotonic() - _polled_at[0]
 
+# The poll loop's heartbeat, for /healthz. None until the loop starts. Unlike poll_age it keeps going while chrony is down,
+# so it tells a hung dashboard (which the supervisor restarts) from one that merely cannot read chrony.
+STUCK_AFTER = max(120.0, 10 * POLL)
+_beat = [None]
+def stuck_for():
+    """Seconds since the poll loop last came round, if that is too long; else None."""
+    age = None if _beat[0] is None else time.monotonic() - _beat[0]
+    return age if age is not None and age > STUCK_AFTER else None
+
 def set_error(msg):
     """Record a backend error (keeps the time it started) and log it once per distinct message."""
     with lock:
@@ -477,6 +486,7 @@ def _guarded(step, fn, *args):
 def poller():
     last_flush = time.time()
     while True:
+        _beat[0] = time.monotonic()
         _guarded("poll", poll_once); _guarded("alerts", alert_tick)
         if time.time() - last_flush >= 30:
             _guarded("saving history", HISTORY.flush, time.time()); _guarded("saving source history", SRCHIST.flush, time.time())
