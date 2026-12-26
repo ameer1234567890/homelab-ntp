@@ -316,7 +316,13 @@ Run the parser tests (stdlib only, no chrony needed):
 python3 -m unittest discover -s tests -v
 ```
 
-CI runs these tests and `pyflakes` on every branch push, tag push and pull request. The image is only built and published after they pass, for tags and manual runs.
+Run all the linters (pyflakes, ESLint, hadolint, actionlint, shellcheck) with one command. It needs Python 3 and Node.js, and fetches the linters on first use:
+
+```bash
+sh lint.sh
+```
+
+CI runs these tests and linters on every branch push, tag push and pull request. The image is only built and published after they pass, for tags and manual runs.
 
 Layout:
 
