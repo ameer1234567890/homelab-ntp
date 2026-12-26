@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """homelab-ntp - stdlib-only backend for chrony + gpsd. Set DEMO=1 for fake data."""
-import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, sys, threading, time
+import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, sys, threading, time, traceback
 from collections import deque
 from http.server import ThreadingHTTPServer
 from urllib.parse import unquote
@@ -462,11 +462,25 @@ def poll_once():
         elif all(isinstance(srv.get(k), int) for k in ("ntp_hits", "ntp_drops", "nke_hits")):
             SERVED.observe((srv["ntp_hits"], srv["ntp_drops"], srv["nke_hits"]))
 
+_poll_errors = {}   # step -> the failure last logged for it
+def _guarded(step, fn, *args):
+    """Run one step of the poll loop. Nothing restarts that thread, so an unexpected error must not end it. A failure is logged
+    with its traceback once, not on every poll, until it changes or the step works again."""
+    try:
+        fn(*args)
+    except Exception as e:
+        if _poll_errors.get(step) != repr(e):
+            _poll_errors[step] = repr(e); log(f"poller: {step} failed (still polling): {traceback.format_exc().rstrip()}")
+    else:
+        if _poll_errors.pop(step, None): log(f"poller: {step} works again")
+
 def poller():
     last_flush = time.time()
     while True:
-        poll_once(); alert_tick()
-        if time.time() - last_flush >= 30: HISTORY.flush(time.time()); SRCHIST.flush(time.time()); SERVED.flush(); last_flush = time.time()
+        _guarded("poll", poll_once); _guarded("alerts", alert_tick)
+        if time.time() - last_flush >= 30:
+            _guarded("saving history", HISTORY.flush, time.time()); _guarded("saving source history", SRCHIST.flush, time.time())
+            _guarded("saving request counts", SERVED.flush); last_flush = time.time()
         time.sleep(POLL)
 
 
