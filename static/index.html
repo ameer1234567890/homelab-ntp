@@ -18,11 +18,12 @@
 <body>
 <div class="wrap">
 <header>
-  <div class="brand"><h1><img class="logo" src="/icon.svg" alt="" width="30" height="30">homelab-ntp</h1><div id="inst" hidden></div></div><span class="pill" id="demo" hidden>demo data</span>
-  <div class="sp"></div>
-  <button class="pill" id="alertPill" type="button" hidden></button>
-  <span class="pill"><span class="dot" id="live"></span><span id="liveTxt">connecting…</span></span>
-  <button class="t" id="theme" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
+  <div class="brand"><h1><img class="logo" src="/icon.svg" alt="" width="30" height="30">homelab-ntp</h1><div id="inst" hidden></div></div><span class="pill" id="demo" hidden>demo<span class="pt"> data</span></span>
+  <div class="ctrl">
+    <button class="pill" id="alertPill" type="button" hidden></button>
+    <span class="pill"><span class="dot" id="live"></span><span id="liveTxt">connecting…</span></span>
+    <button class="t" id="theme" title="Toggle dark mode" aria-label="Toggle dark mode"></button>
+  </div>
 </header>
 
 <div class="banner" id="err" role="alert" hidden></div>

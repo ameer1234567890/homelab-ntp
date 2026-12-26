@@ -75,7 +75,7 @@ class Styles(unittest.TestCase):
         for sel, _ in rules(CSS): named |= set(re.findall(r"#([A-Za-z_][\w-]*)", re.sub(r"\[[^\]]*\]|\([^)]*\)", "", sel)))
         self.assertTrue(named); self.assertEqual(sorted(named - ids), [])
     def test_the_responsive_rules_survived(self):
-        for needle in ("@media(max-width:900px)", "@media(max-width:600px)", "@media(max-width:340px)"): self.assertIn(needle, CSS)
+        for needle in ("@media(max-width:900px)", "@media(max-width:600px)", "@media(max-width:400px)"): self.assertIn(needle, CSS)
 
 class Serving(unittest.TestCase):
     @classmethod
