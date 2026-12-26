@@ -1,4 +1,4 @@
-"""Every field the JSON API returns is either read by the page or documented in the README: nothing is sent that nobody uses."""
+"""Every field the JSON API returns is either read by the page or documented in the README or docs/api.md: nothing is sent that nobody uses."""
 import http.client, json, os, re, sys, tempfile, threading, time, unittest
 from http.server import ThreadingHTTPServer
 from unittest import mock
@@ -10,7 +10,7 @@ from sourcehistory import SourceHistory
 
 def read(name):
     with open(os.path.join(ROOT, name), encoding="utf-8") as fh: return fh.read()
-JS, README = read("static/app.js"), read("README.md")
+JS, DOCS = read("static/app.js"), read("README.md") + read("docs/api.md")
 
 def keys(value, path=""):
     """Every key path in a JSON value, as dotted names; lists of objects contribute the union of their items' keys."""
@@ -49,14 +49,14 @@ class Api(unittest.TestCase):
         for ep in self.ENDPOINTS:
             for k in sorted(keys(self.get(ep))):
                 leaf = re.split(r"[.\[\]]+", k)[-1] or k
-                if not mentioned(leaf, JS) and not mentioned(leaf, README): unused.setdefault(ep, []).append(k)
-        self.assertEqual(unused, {}, "sent to the browser but read nowhere in app.js or the README: remove it, or document it in the README's API table if it is meant for other clients")
+                if not mentioned(leaf, JS) and not mentioned(leaf, DOCS): unused.setdefault(ep, []).append(k)
+        self.assertEqual(unused, {}, "sent to the browser but read nowhere in app.js or the README: remove it, or document it in the table in docs/api.md if it is meant for other clients")
     def test_the_check_has_something_to_look_at(self):
         total = sum(len(keys(self.get(ep))) for ep in self.ENDPOINTS); self.assertGreater(total, 100)
 
 def unread(value):
-    """The key paths in `value` that neither the page nor the README mentions."""
-    return sorted(k for k in keys(value) if not any(mentioned(w, JS) or mentioned(w, README) for w in [re.split(r"[.\[\]]+", k)[-1] or k]))
+    """The key paths in `value` that neither the page nor the docs mention."""
+    return sorted(k for k in keys(value) if not any(mentioned(w, JS) or mentioned(w, DOCS) for w in [re.split(r"[.\[\]]+", k)[-1] or k]))
 
 class RealCodePaths(unittest.TestCase):
     """The tests above run on the demo module's data. These run the code that builds the same fields from real chrony and gpsd output."""

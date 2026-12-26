@@ -5,6 +5,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 def read(name):
     with open(os.path.join(ROOT, name), encoding="utf-8") as fh: return fh.read()
 DOCKERFILE, COMPOSE, README, APP = read("Dockerfile"), read("docker-compose.yml"), read("README.md"), read("app.py")
+CONFIG_DOC = read("docs/configuration.md")
 
 def one(pattern, text, what):
     found = re.findall(pattern, text)
@@ -31,9 +32,9 @@ class Compose(unittest.TestCase):
         self.assertEqual(mappings, [(str(self.port), str(self.port))], "host and container port must both be PORT")
 
 class Docs(unittest.TestCase):
-    def test_the_readme_states_both_defaults_correctly(self):
+    def test_the_docs_state_both_defaults_correctly(self):
         image, compose = Image.env, Compose.port
-        self.assertIn(f"| `PORT` | `{image}` (image) / `{compose}` (compose) |", README)
+        self.assertIn(f"| `PORT` | `{image}` (image) / `{compose}` (compose) |", CONFIG_DOC)
         self.assertIn(f"`http://<host>:{compose}`", README)                                  # the quick start is the compose one
 
 if __name__ == "__main__": unittest.main()

@@ -178,40 +178,7 @@ All of them use the same debounce as the other alerts: the condition must last `
 
 Set these under `environment:` in `docker-compose.yml`.
 
-| Variable | Default | Description |
-|---|---|---|
-| `PORT` | `8080` (image) / `5433` (compose) | Dashboard listen port. Keep the `ports:` mapping and this value in sync; the health check follows it |
-| `EDIT_PASSWORD` | none | If set, the dashboard asks for this password before it renames time sources, clears the event log, or sends the Telegram test message. Viewing stays open. `EDIT_PASSWORD_FILE` reads it from a file instead (Docker secret) |
-| `SYNC_WARN_MS` / `SYNC_BAD_MS` | `1` / `100` | Offset limits, in milliseconds, for the Sync status label: **Slightly off** (amber) from `SYNC_WARN_MS`, **Out of sync** (red) from `SYNC_BAD_MS`. `SYNC_WARN_MS` must be the smaller. Display only: they do not affect alerts |
-| `GPS_ENABLED` | `1` | Set to `0` (or `false`/`no`/`off`) to disable GPS altogether: no gpsd, no GPS refclock in chrony, no GPS panels in the UI, no GPS alerts |
-| `GPS_DEVICE` | `/dev/ttyACM0` | Serial device for gpsd. If missing, the container starts without GPS |
-| `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |
-| `GPSD_LISTEN_ALL` | off | Set to `1` to expose gpsd on `:2947` to other machines (otherwise localhost only) |
-| `POLL_SECONDS` | `2` | How often the backend polls chrony and gpsd |
-| `DATA_DIR` | `/var/lib/chrony` | Where `ntp-served.jsonl` (request counts), `source-names.json` (your custom source names; `client-names.json` and `client-baselines.json` left by older versions are no longer used and can be deleted), `history.jsonl` and `source-history.jsonl` are stored |
-| `HISTORY_INTERVAL` | `10` | Seconds per stored history sample (polls within an interval are averaged) |
-| `HISTORY_PERSIST` | on | Set to `0` to keep history (the offset charts and the request counts) in memory only, nothing written to disk |
-| `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
-| `ALLOWED_FRAME_ANCESTORS` | `self` | Who may show the dashboard in a frame, e.g. `https://ha.example.lan:8123` for Home Assistant's `panel_iframe` (several: separate with spaces or commas; `none` forbids all framing, `*` allows any site). See *Security notes* |
-| `ALLOWED_ORIGINS` | none | Comma-separated extra origins allowed to make changes from a browser (rename a source, clear events), e.g. `https://ntp.example.lan`. Only needed behind a reverse proxy that rewrites the `Host` header |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | unset | Enable Telegram alerts. Either can instead be given as `..._FILE` pointing at a file (Docker secrets) |
-| `ALERT_ON` | `sync,gps,falseticker` | Which alert types are active: any of `sync`, `gps`, `falseticker`, `offset`, `sats`. If you leave it out, `offset` and `sats` are added automatically when their limit below is set; if you set it, it decides on its own |
-| `ALERT_OFFSET_MS` | `SYNC_BAD_MS` (100) | Offset limit, in milliseconds, for the **Clock offset too large** alert. Setting it switches that alert on |
-| `ALERT_SPIKE_FACTOR` | `3` | How many times the usual request rate the last 5 minutes must reach before **NTP request spike** fires (a number above 1.1). Setting it switches that alert on |
-| `ALERT_SPIKE_MIN_RPS` | `5` | The request rate, in requests per second, below which the spike alert never fires however large the ratio (a number, 0 or more) |
-| `ALERT_MIN_SATS` | `4` | Fewest satellites that may be used in the GPS fix before **Few GPS satellites** fires (a whole number, at least 1). Setting it switches that alert on |
-| `ALERT_GPS` | `auto` | `auto`: GPS alerts only if a GPS device exists (or gpsd is remote); `on` / `off` to force |
-| `EVENT_LOG_SIZE` | `500` | How many events the Events panel keeps (older ones are dropped) |
-| `TZ` | `UTC` | Your time zone as a name, for example `Europe/Berlin` or `America/New_York`: the clock times in Telegram messages (the "Since 10:03:11 CET" line) are shown in it, with the zone's abbreviation. The dashboard needs no setting: it always shows times in your browser's time zone |
-| `EVENT_FLAP_MINUTES` | `30` | A problem that recovers and returns within this many minutes is folded into one "flapped N times" row (and the same problem repeated with no recovery into one "×N" row). `0` turns folding off |
-| `EVENTS_PERSIST` | `1` | `0` keeps events in memory only, not in `events.jsonl` |
-| `ALERT_NAME` | container hostname | Name shown in messages |
-| `ALERT_URL` | none | Adds an "Open dashboard" link to each message, e.g. `http://ntp.lan:5433` |
-| `ALERT_AFTER` / `ALERT_RECOVER_AFTER` | `60` / `30` | Seconds a problem must last, and be gone, before a message is sent |
-| `ALERT_STARTUP_GRACE` | `600` | Seconds after start during which nothing is judged |
-| `ALERT_REPEAT_MINUTES` | `0` | Send a reminder this often while a problem lasts (0 = never) |
-| `TELEGRAM_API_URL` | `https://api.telegram.org` | Bot API endpoint, for a proxy or self-hosted Bot API server |
-| `DEMO` | off | `1` runs the dashboard only, with simulated data (see Troubleshooting) |
+Set options under `environment:` in `docker-compose.yml`. Every variable, with its default, is listed in [docs/configuration.md](docs/configuration.md).
 
 **chrony config.** The image ships a default at `config/chrony.conf`. To use your own, mount it over `/etc/chrony/chrony.conf` (the commented line in the compose file). The compose file's `./chrony-state` volume holds the drift file and your custom source names.
 
@@ -237,18 +204,7 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 
 ### HTTP API
 
-| Endpoint | Description |
-|---|---|
-| `GET /api/status` | The server's current time (`now`, unix seconds), current chrony and GPS data, errors and alert status (`alerts`: configured, monitoring, active alerts, last error; never the token or chat ID), and `served`: `{"1h": [requests, dropped, NTS-KE], "24h": ..., "7d": ..., "30d": ..., "forever": ..., "since": unix time}` |
-| `GET /api/history?range=1h\|6h\|24h` | Offset history: `points` are `[time, mean_µs, min_µs, max_µs, freq_ppm]`, averaged into at most ~500 buckets of `bucket` seconds |
-| `GET /api/request-rate?range=1h\|6h\|24h\|7d\|30d` | Requests per second over time (default `24h`): `points` are `[time, requests/s, dropped/s]` (time is the middle of the bucket; `bucket` is its length in seconds), `recent` is the average over the last `recent_s` seconds, and `alert` is `null` while the spike alert is off, else `{factor, min_rps, usual, threshold, baseline_s}` (`usual` and `threshold` are `null` while it is still learning) |
-| `GET /api/source-history?range=1h\|6h\|24h` | Offset of each time source: `series` is a list of `{key, label, ip, state, current, points}`, where `points` are `[time, offset_µs]` (one per measurement, positive when the source is ahead of the clock; a series with more than ~600 points is averaged into buckets of `bucket` seconds), `label` is the display name, `state` is chrony's selection state for it (`*`, `+`, `-`, `x`, `~`, `?`) and `current` is false for a source chrony no longer lists. At most 12 sources |
-| `POST /api/sources/name` | Body `{"key": "time.google.com", "name": "Big G"}`; empty name removes it. Use the `key` field of a source from `/api/status`. Same origin rules as above |
-| `POST /api/events/clear` | Body `{}`; deletes the whole event log and records one "Event log cleared" entry. Returns `{cleared, rev}`. Same origin and password rules as the other changes |
-| `POST /api/alerts/test` | Body `{}`; sends a test message to Telegram. Returns `{ok, error}`. Same origin rules as above, and limited to one per 5 s |
-| `GET /healthz` | Returns `ok`, or `503` when chrony has not been read successfully for 30 s (5 × `POLL_SECONDS` if that is longer). Used by the Docker health check |
-
-The API sends only what the dashboard itself reads, plus the fields listed above that are documented for other clients. A field nobody uses is removed rather than kept "just in case" (a test fails if one appears). If you build on the API and miss a field that older versions sent, such as `gps.speed`, `gps.epx`, `gps.epy`, `chrony.server.cmd_hits`, `alerts.last_sent` or `alerts.limits.spike_min_rps`, say so and it can come back with a README entry.
+The dashboard is served by a small JSON API, which other clients can use too. Endpoints and response fields are listed in [docs/api.md](docs/api.md).
 
 ## Troubleshooting
 
@@ -378,6 +334,7 @@ static/index.html  the page's markup, plus a 3-line inline script that applies t
 static/style.css   the page's styles: light and dark theme as CSS variables, responsive rules
 static/app.js      the dashboard's JavaScript (no build step, no libraries)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
+docs/            reference tables: environment variables and the HTTP API
 tests/           unit tests (chrony parsing, poller, history, per-source history, alerts, HTTP API, source names)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml

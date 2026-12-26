@@ -114,4 +114,4 @@ class OnThePage(unittest.TestCase):
 class Packaging(unittest.TestCase):
     def test_the_image_has_a_time_zone_database_so_TZ_works(self): self.assertRegex(read("Dockerfile"), r"apk add --no-cache[^\n]*\btzdata\b")
     def test_compose_and_readme_explain_TZ(self):
-        self.assertIn("TZ=Europe/Berlin", read("docker-compose.yml")); self.assertIn("| `TZ` |", read("README.md"))
+        self.assertIn("TZ=Europe/Berlin", read("docker-compose.yml")); self.assertIn("| `TZ` |", read("docs", "configuration.md"))
