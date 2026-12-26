@@ -358,6 +358,8 @@ Run the parser tests (stdlib only, no chrony needed):
 python3 -m unittest discover -s tests -v
 ```
 
+CI runs these tests and `pyflakes` on every branch push, tag push and pull request. The image is only built and published after they pass, for tags and manual runs.
+
 Layout:
 
 ```
