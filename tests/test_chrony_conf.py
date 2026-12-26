@@ -25,7 +25,8 @@ class RateLimit(unittest.TestCase):
         self.assertGreaterEqual(int(opts.get("burst", 8)), 8)       # at least chrony's default, so iburst clients are not dropped
     @unittest.skipUnless(shutil.which("chronyd"), "chronyd is not installed: the config was only checked by the tests above")
     def test_chronyd_itself_accepts_the_whole_file(self):
-        r = subprocess.run(["chronyd", "-p", "-f", CONF], capture_output=True, text=True, timeout=30)
+        # fed on stdin: where AppArmor confines chronyd (GitHub's Ubuntu runners), it may not open a file in the checkout
+        with open(CONF) as fh: r = subprocess.run(["chronyd", "-p", "-f", "/dev/stdin"], input=fh.read(), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr); self.assertIn("ratelimit", r.stdout)
 
 if __name__ == "__main__": unittest.main()
