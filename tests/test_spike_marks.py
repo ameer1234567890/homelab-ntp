@@ -37,6 +37,17 @@ class Spikes(unittest.TestCase):
         got = [x for a, b, _, _ in found for x in (a, b) if x is not None]
         self.assertGreater(len(got), 4); self.assertEqual(got, [t for t in want if t >= got[0]])
 
+class UsualRateOfZero(unittest.TestCase):
+    def judge(self, recent, floor=5, **rate):
+        snap = dict(rate=dict(recent=recent, usual=0, **rate), chrony=dict(tracking={"refid": "GPS"}, sources=[]))
+        return alerts.evaluate(snap, {"sync", "spike"}, False, limits={"spike_factor": 3, "spike_min_rps": floor})
+    def test_traffic_over_the_floor_is_a_spike_and_the_other_rules_are_still_judged(self):
+        conds, info, judged = self.judge(10)
+        self.assertIn("far above the usual", conds["spike"]); self.assertIn("sync", conds); self.assertIn("spike", judged)
+    def test_below_the_floor_is_not(self): self.assertIsNone(self.judge(4)[0]["spike"])
+    def test_silence_is_not_even_with_no_floor(self): self.assertIsNone(self.judge(0, floor=0)[0]["spike"])
+    def test_the_chart_agrees(self): self.assertEqual(len(counts(lambda a: 20 if a <= 10 else 0).spikes(3600, 3, 5, now=T)), 1)
+
 class Payload(unittest.TestCase):
     def test_found_spikes_are_sent_only_while_the_alert_is_off(self):
         with mock.patch.object(app, "SERVED", counts(lambda a: 20 if a <= 10 else 1)):

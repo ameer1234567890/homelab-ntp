@@ -208,9 +208,10 @@ def evaluate(snap, monitored, gps_expected, limits=None):
             # Once raised it holds until the rate is back to less than half way between usual and the trigger, so a rate hovering around
             # the limit does not raise and clear the alert again and again.
             need = 1 + (factor - 1) / 2 if r.get("was_active") else factor
-            spike = rec >= floor and rec >= need * usual
+            spike = rec > 0 and rec >= floor and rec >= need * usual        # (rec > 0: with no floor and a usual rate of 0, silence would qualify)
+            times = f"{rec / usual:.1f}× " if usual else "far above "        # a usual rate of 0 has no ratio to quote
             conds["spike"] = (f"request rate {fmt_rate(rec)} over the last {fmt_dur(r.get('recent_s', 300))} is "
-                              f"{rec / usual:.1f}× the usual {fmt_rate(usual)} (limit {factor:g}×, at least {fmt_rate(floor)})") if spike else None
+                              f"{times}the usual {fmt_rate(usual)} (limit {factor:g}×, at least {fmt_rate(floor)})") if spike else None
             info["spike"] = f"Request rate {fmt_rate(rec)}, usual {fmt_rate(usual)} (limit {factor:g}× and {fmt_rate(floor)})."
             evaluated.add("spike")
     if "falseticker" in monitored:
