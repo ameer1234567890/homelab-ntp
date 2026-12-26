@@ -77,7 +77,7 @@ class RealCodePaths(unittest.TestCase):
                "speed": 0.1, "climb": 0.0, "epx": 3.2, "epy": 3.8, "epv": 5.0, "eps": 0.5, "epd": 20.0, "epc": 1.0, "geoidSep": -1.1, "eph": 4.0, "sep": 5.0}
         sky = {"class": "SKY", "hdop": 0.9, "vdop": 1.2, "pdop": 1.6, "nSat": 2, "uSat": 1,
                "satellites": [{"PRN": 5, "el": 45, "az": 90, "ss": 40, "used": True, "gnssid": 0, "svid": 5}, {"PRN": 71, "el": 20, "az": 200, "ss": 31, "used": False, "gnssid": 6, "svid": 7}]}
-        with mock.patch.dict(app.gps, {"tpv": tpv, "sky": sky, "seen": time.time()}, clear=True): snapshot = app.gps_snapshot()
+        with mock.patch.dict(app.GPS.data, {"tpv": tpv, "sky": sky, "seen": time.time()}, clear=True): snapshot = app.gps_snapshot()
         self.assertTrue(snapshot["connected"] and snapshot["sats"]); self.assertEqual(unread(snapshot), [], "app.gps_snapshot exposes fields nothing reads")
         for gone in ("speed", "epx", "epy"): self.assertNotIn(gone, snapshot)
 

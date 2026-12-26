@@ -16,7 +16,7 @@ class ChartMarkers(unittest.TestCase):
     def test_the_chart_marks_exactly_the_clock_related_kinds(self):
         self.assertEqual(self.kinds_on_the_page(), {"sync", "gps", "falseticker", "offset", "sats", "chrony", "gpsd"})
     def test_each_marked_kind_is_really_emitted_by_the_backend(self):
-        src = read("app.py") + read("alerts.py")
+        src = read("app.py") + read("gpsd.py") + read("alerts.py")
         for kind in ("chrony", "gpsd"): self.assertRegex(src, rf'record\("[a-z]+", "{kind}"')
         a = alerts.Alerts(send=lambda m: None, name="n", after=0, grace=0, report=lambda *x: self.seen.append(x[1])); self.seen = []
         a.update({"sync": "x", "gps": "y", "falseticker:z": "w", "offset": "o", "sats": "s"})

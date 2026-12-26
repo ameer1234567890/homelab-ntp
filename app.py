@@ -4,8 +4,9 @@ import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, sys,
 from collections import deque
 from http.server import ThreadingHTTPServer
 from urllib.parse import unquote
-import alerts, demodata, events, httpapi, served, sourcehistory, sourcenames
+import alerts, demodata, events, gpsd, httpapi, served, sourcehistory, sourcenames
 from chrony import chrony_version, read_chrony
+from gpsd import GNSS
 
 PORT = int(os.environ.get("PORT", 8080))
 GPSD = (os.environ.get("GPSD_HOST", "127.0.0.1"), int(os.environ.get("GPSD_PORT", 2947)))
@@ -387,7 +388,6 @@ def alert_status():
                 active=ALERTS.active(), last_error=TELEGRAM.last_error,
                 queued=TELEGRAM.q.qsize(), grace_left=max(0, int(ALERTS.grace - (time.time() - ALERTS.t0))) if on else 0)
 
-# ---- GNSS constellation names ----
 def clean(v):
     """Replace NaN/Infinity (invalid in JSON, breaks the browser parser) with None."""
     if isinstance(v, float) and not math.isfinite(v): return None
@@ -395,80 +395,9 @@ def clean(v):
     if isinstance(v, list): return [clean(x) for x in v]
     return v
 
-GNSS = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 4: "IMES", 5: "QZSS", 6: "GLONASS", 7: "NavIC"}
-def gnss_id(sat):
-    g = sat.get("gnssid")
-    if g in GNSS: return g
-    n = sat.get("PRN") or 0   # fallback: gpsd PRN ranges (older gpsd / non-u-blox receivers)
-    for lo, hi, gid in ((1, 32, 0), (33, 63, 1), (64, 96, 6), (120, 158, 1), (173, 182, 4), (193, 202, 5),
-                        (201, 237, 3), (301, 336, 2), (401, 437, 3), (501, 518, 7)):
-        if lo <= n <= hi: return gid
-    return None
-
-# ---- gpsd reader (raw JSON over TCP, no gpsd-clients needed) ----
-gps = {}
-
-def gps_handle(m):
-    """Fold one gpsd JSON message into the shared GPS state. gpsd merges every constellation into one SKY satellite list."""
-    if not isinstance(m, dict): return
-    c = m.get("class")
-    if c == "TPV": gps["tpv"] = m; gps["seen"] = time.time()
-    elif c == "SKY" and isinstance(m.get("satellites"), list): gps["sky"] = m
-    elif c == "DEVICES" and isinstance(m.get("devices"), list):
-        gps["devices"] = {d["path"]: d for d in m["devices"] if isinstance(d, dict) and isinstance(d.get("path"), str)}
-    elif c == "DEVICE" and isinstance(m.get("path"), str):        # sent when a device is identified or goes away
-        devs = gps.setdefault("devices", {})
-        if m.get("activated") == 0: devs.pop(m["path"], None)
-        else: devs[m["path"]] = {**devs.get(m["path"], {}), **m}
-    elif c == "VERSION": gps["version"] = m.get("release")
-
-def gps_receiver():
-    """What gpsd says it is talking to (driver and chip/firmware strings), or None. Tells you which constellations are even possible."""
-    devs, clip = gps.get("devices") or {}, lambda v: str(v)[:120] if v not in (None, "") else None
-    d = devs.get(GPS_DEVICE) or next(iter(devs.values()), None) or {}
-    if not d and not gps.get("version"): return None
-    return dict(driver=clip(d.get("driver")), subtype=clip(d.get("subtype")), subtype1=clip(d.get("subtype1")), path=clip(d.get("path")),
-                bps=d["bps"] if isinstance(d.get("bps"), int) and not isinstance(d.get("bps"), bool) else None, gpsd=clip(gps.get("version")))
-
-def gps_loop():
-    while True:
-        try:
-            with socket.create_connection(GPSD, timeout=5) as s:
-                if gps.pop("error", None): log("gpsd: reconnected"); record("ok", "gpsd", "gpsd connection restored", f"Reading from {GPSD[0]}:{GPSD[1]} again.")
-                s.sendall(b'?WATCH={"enable":true,"json":true};\n')
-                s.settimeout(30)
-                buf = b""
-                while True:
-                    d = s.recv(4096)
-                    if not d: break
-                    buf += d
-                    while b"\n" in buf:
-                        line, buf = buf.split(b"\n", 1)
-                        try: gps_handle(json.loads(line))
-                        except ValueError: continue
-            msg = "gpsd closed the connection"   # reached only when recv() returned b""
-            if gps.get("error") != msg: log("gpsd: " + msg); record("warn", "gpsd", "gpsd connection problem", msg)
-            gps["error"] = msg
-        except Exception as e:
-            msg = f"cannot read from gpsd at {GPSD[0]}:{GPSD[1]}: {e}"
-            if gps.get("error") != msg: log("gpsd: " + msg); record("warn", "gpsd", "gpsd connection problem", msg)
-            gps["error"] = msg
-        time.sleep(3)
-
-def _angle(v, lo, hi):
-    """Valid finite angle within [lo, hi], else None (receivers occasionally report junk or omit it)."""
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi else None
-
-def gps_snapshot():
-    if "tpv" not in gps: return {"connected": False, "error": gps.get("error", "waiting for data from gpsd"), "receiver": gps_receiver()}
-    t, sky = gps["tpv"], gps.get("sky", {})
-    sats = [dict(prn=s.get("PRN"), el=_angle(s.get("el"), -90, 90), az=_angle(s.get("az"), 0, 360), snr=s.get("ss", 0), used=bool(s.get("used")),
-                 gnss=gnss_id(s), gnss_name=GNSS.get(gnss_id(s), "Unknown")) for s in sky.get("satellites", [])]
-    return clean(dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
-        time=t.get("time"), ept=t.get("ept"),
-        hdop=sky.get("hdop"), pdop=sky.get("pdop"), used=sum(s["used"] for s in sats), seen=len(sats),
-        sats=sats, age=time.time() - gps.get("seen", 0), error=gps.get("error"), receiver=gps_receiver()))
-
+# ---- GPS: what gpsd reports (see gpsd.py) ----
+GPS = gpsd.Gpsd(GPSD, GPS_DEVICE, log=log, record=record)
+def gps_snapshot(): return clean(GPS.snapshot())
 
 
 RATE_RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600, "7d": 7 * 24 * 3600, "30d": 30 * 24 * 3600}
@@ -556,7 +485,7 @@ if __name__ == "__main__":
             print(f"WARNING: history is stored inside the container ({HISTORY_STORAGE['dir']} is not a mounted volume), so it will be lost when the container is recreated. Mount a volume at {HISTORY_STORAGE['dir']}.", file=sys.stderr, flush=True)
     else: print("history: not persisted (HISTORY_PERSIST=0 or demo mode); it resets when the app restarts", flush=True)
     threading.Thread(target=poller, daemon=True).start()
-    if not DEMO and GPS_ENABLED: threading.Thread(target=gps_loop, daemon=True).start()
+    if not DEMO and GPS_ENABLED: threading.Thread(target=GPS.run, daemon=True).start()
     if CHRONYC_MISSING:
         print("ERROR: chronyc not found on PATH; the dashboard will show an error instead of data. Set DEMO=1 for fake data.", file=sys.stderr, flush=True)
     print(f"homelab-ntp {VERSION['version']}" + (f" ({VERSION['commit']})" if VERSION["commit"] else ""), flush=True)
