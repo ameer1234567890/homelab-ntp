@@ -9,6 +9,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-ap
 header{display:flex;align-items:center;gap:12px;margin-bottom:18px}
 h1{white-space:nowrap;font-size:18px;margin:0;font-weight:650;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
 .logo{width:30px;height:30px;border-radius:8px;display:block}
+#inst{width:0;min-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600;color:var(--mute);margin-top:2px}   /* the instance name: never wider than the title, so it takes no room from the header controls */
 .sp{flex:1}
 .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;background:var(--chip);color:var(--mute);font-size:12px;white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}

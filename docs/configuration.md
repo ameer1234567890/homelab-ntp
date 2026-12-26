@@ -5,6 +5,7 @@ Set these under `environment:` in `docker-compose.yml`. For the chrony config, r
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` (image) / `5433` (compose) | Dashboard listen port. Keep the `ports:` mapping and this value in sync; the health check follows it |
+| `INSTANCE_NAME` | none | A name for this installation, to tell several apart: shown in the dashboard header and the browser tab title, and used in Telegram messages. Up to 40 characters |
 | `EDIT_PASSWORD` | none | If set, the dashboard asks for this password before it renames time sources, clears the event log, or sends the Telegram test message. Viewing stays open. `EDIT_PASSWORD_FILE` reads it from a file instead (Docker secret) |
 | `SYNC_WARN_MS` / `SYNC_BAD_MS` | `1` / `100` | Offset limits, in milliseconds, for the Sync status label: **Slightly off** (amber) from `SYNC_WARN_MS`, **Out of sync** (red) from `SYNC_BAD_MS`. `SYNC_WARN_MS` must be the smaller. Display only: they do not affect alerts |
 | `GPS_ENABLED` | `1` | Set to `0` (or `false`/`no`/`off`) to disable GPS altogether: no gpsd, no GPS refclock in chrony, no GPS panels in the UI, no GPS alerts |
@@ -29,7 +30,7 @@ Set these under `environment:` in `docker-compose.yml`. For the chrony config, r
 | `TZ` | `UTC` | Your time zone as a name, for example `Europe/Berlin` or `America/New_York`: the clock times in Telegram messages (the "Since 10:03:11 CET" line) are shown in it, with the zone's abbreviation. The dashboard needs no setting: it always shows times in your browser's time zone |
 | `EVENT_FLAP_MINUTES` | `30` | A problem that recovers and returns within this many minutes is folded into one "flapped N times" row (and the same problem repeated with no recovery into one "×N" row). `0` turns folding off |
 | `EVENTS_PERSIST` | `1` | `0` keeps events in memory only, not in `events.jsonl` |
-| `ALERT_NAME` | container hostname | Name shown in messages |
+| `ALERT_NAME` | `INSTANCE_NAME`, else container hostname | Name shown in messages, if it should differ from `INSTANCE_NAME` |
 | `ALERT_URL` | none | Adds an "Open dashboard" link to each message, e.g. `http://ntp.lan:5433` |
 | `ALERT_AFTER` / `ALERT_RECOVER_AFTER` | `60` / `30` | Seconds a problem must last, and be gone, before a message is sent |
 | `ALERT_STARTUP_GRACE` | `600` | Seconds after start during which nothing is judged |

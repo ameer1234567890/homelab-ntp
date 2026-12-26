@@ -176,6 +176,8 @@ All of them use the same debounce as the other alerts: the condition must last `
 
 ## Configuration
 
+**Several instances.** Set `INSTANCE_NAME` on each one (for example `attic` and `rack`) to tell them apart on the dashboard, in browser tabs and in Telegram messages.
+
 Set these under `environment:` in `docker-compose.yml`.
 
 Set options under `environment:` in `docker-compose.yml`. Every variable, with its default, is listed in [docs/configuration.md](docs/configuration.md).

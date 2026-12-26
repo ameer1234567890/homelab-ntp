@@ -575,6 +575,7 @@ function applyStatus(){
     else if(age!==null&&age>10){msg=`No fresh data from the backend for ${span(age)}`;pill=['warn','stale'];stale=true}
   }
   $('err').hidden=!msg;$('err').textContent=msg?'⚠ '+msg:'';
+  if(d){const n=d.instance||'';$('inst').hidden=!n;$('inst').textContent=$('inst').title=n;document.title=n?`${n} · homelab-ntp`:'homelab-ntp'}   // which installation this is (INSTANCE_NAME)
   $('live').className='dot '+pill[0];$('liveTxt').textContent=pill[1];
   document.querySelector('.grid').classList.toggle('stale',stale);
 }

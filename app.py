@@ -26,8 +26,10 @@ VERSION = {"version": _clean("APP_VERSION", r"[A-Za-z0-9][A-Za-z0-9._+-]*", 64) 
            "repo": _clean("GIT_REPO", r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", 100)}                  # owner/name, for the footer's links
 GPS_ENABLED = os.environ.get("GPS_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")   # off: no gpsd, no GPS panels, no GPS alerts
 CHRONYC_MISSING = not DEMO and not shutil.which("chronyc")
+# tells several installations apart: shown in the page header and tab title, and names this one in alert messages
+INSTANCE_NAME = " ".join(os.environ.get("INSTANCE_NAME", "").split())[:40]
 
-state = {"chrony": {}, "gps": {} if GPS_ENABLED else {"disabled": True}, "gps_enabled": GPS_ENABLED, "updated": 0, "demo": DEMO}
+state = {"chrony": {}, "gps": {} if GPS_ENABLED else {"disabled": True}, "gps_enabled": GPS_ENABLED, "updated": 0, "demo": DEMO, "instance": INSTANCE_NAME}
 lock = threading.Lock()
 
 def log(msg): print(f"[homelab-ntp] {msg}", file=sys.stderr, flush=True)
@@ -360,7 +362,7 @@ _gps_alert = os.environ.get("ALERT_GPS", "auto").strip().lower()      # auto: on
 GPS_EXPECTED = GPS_ENABLED and (True if _gps_alert == "on" else False if _gps_alert == "off" else (os.path.exists(GPS_DEVICE) or GPSD[0] not in ("127.0.0.1", "localhost")))
 TELEGRAM = alerts.Telegram(alerts.secret("TELEGRAM_BOT_TOKEN"), alerts.secret("TELEGRAM_CHAT_ID"),
                            api=os.environ.get("TELEGRAM_API_URL", "https://api.telegram.org"), log=log, report=record)
-ALERT_NAME = os.environ.get("ALERT_NAME") or socket.gethostname()
+ALERT_NAME = os.environ.get("ALERT_NAME") or INSTANCE_NAME or socket.gethostname()
 def _alert_send(text):
     if TELEGRAM.configured: TELEGRAM.enqueue(text)     # without Telegram, problems still reach the event log, just no message
 ALERTS = alerts.Alerts(send=_alert_send, report=record, name=ALERT_NAME, after=_env_num("ALERT_AFTER", 60, 0),
