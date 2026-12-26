@@ -1,0 +1,46 @@
+"""Spikes marked on the rate chart while the spike alert is off: the alert's own rule, applied to the stored counts."""
+import os, random, sys, tempfile, unittest
+from unittest import mock
+os.environ["DATA_DIR"] = tempfile.mkdtemp()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import alerts, app, served
+
+T = 1_800_000_000
+def counts(per_minute, minutes=600):
+    """A counter whose minute `ago` minutes before T saw per_minute(ago) requests/s (None: nothing recorded)."""
+    s = served.Served(now=lambda: T)
+    for ago in range(minutes, 0, -1):
+        r = per_minute(ago)
+        if r is not None: s.add(ntp=int(r * 60), now=T - ago * 60)
+    return s
+
+class Spikes(unittest.TestCase):
+    def test_one_burst_is_one_spike_with_a_start_and_an_end(self):
+        (start, end, peak, usual), = counts(lambda a: 20 if 100 < a <= 110 else 1).spikes(86400, 3, 5, now=T)
+        self.assertEqual((peak, usual), (20, 1)); self.assertTrue(T - 110 * 60 < start <= T - 105 * 60); self.assertTrue(T - 100 * 60 < end <= T - 95 * 60)
+    def test_one_still_going_has_no_end(self): self.assertIsNone(counts(lambda a: 20 if a <= 10 else 1).spikes(3600, 3, 5, now=T)[0][1])
+    def test_below_the_floor_or_the_factor_is_not_a_spike(self):
+        self.assertEqual(counts(lambda a: 4 if a < 50 else 0.5).spikes(86400, 3, 5, now=T), [])
+        self.assertEqual(counts(lambda a: 20 if a < 50 else 10).spikes(86400, 3, 5, now=T), [])
+    def test_nothing_is_judged_before_an_hour_of_history(self): self.assertEqual(counts(lambda a: 20 if a < 10 else 1, 50).spikes(3600, 3, 5, now=T), [])
+    def test_a_spike_that_ended_before_the_range_is_left_out(self): self.assertEqual(counts(lambda a: 20 if 100 < a <= 110 else 1).spikes(3600, 3, 5, now=T), [])
+    def test_no_data(self): self.assertEqual(served.Served().spikes(3600, 3, 5, now=T), [])
+    def test_it_agrees_with_the_alert_rule_minute_by_minute(self):
+        rnd = random.Random(1)
+        rates = {a: None if rnd.random() < .05 else (rnd.uniform(10, 40) if (a // 37) % 5 == 0 else rnd.uniform(0, 4)) for a in range(1, 3001)}
+        s = counts(rates.get, 3000); found = s.spikes(2000 * 60, 3, 5, now=T); active, want = False, []
+        for t in range(T - 3000 * 60, T + 60, 60):
+            r = {**s.rate_summary(now=t), "was_active": active}
+            conds = alerts.evaluate(dict(rate=r, chrony=dict(tracking={"refid": "GPS"}, sources=[])), {"spike"}, False, limits={"spike_factor": 3, "spike_min_rps": 5})[0]
+            now_on = bool(conds.get("spike")) if r["usual"] is not None else active
+            if now_on != active: want.append(t); active = now_on
+        got = [x for a, b, _, _ in found for x in (a, b) if x is not None]
+        self.assertGreater(len(got), 4); self.assertEqual(got, [t for t in want if t >= got[0]])
+
+class Payload(unittest.TestCase):
+    def test_found_spikes_are_sent_only_while_the_alert_is_off(self):
+        with mock.patch.object(app, "SERVED", counts(lambda a: 20 if a <= 10 else 1)):
+            with mock.patch.object(app, "ALERT_ON", {"sync"}): self.assertEqual(len(app.request_rate_payload(3600, now=T)["detected"]["spikes"]), 1)
+            with mock.patch.object(app, "ALERT_ON", {"spike"}): self.assertIsNone(app.request_rate_payload(3600, now=T)["detected"])
+
+if __name__ == "__main__": unittest.main()

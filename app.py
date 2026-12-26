@@ -406,11 +406,15 @@ RATE_RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 24 * 3600, "7d": 7 * 24 * 3600
 
 def request_rate_payload(span, now=None):
     """Request rate over time for the chart, and what the spike alert is doing about it (`alert` is None while that rule is off): the
-    usual rate it compares with, and the rate above which it fires, so the chart can draw the limit."""
+    usual rate it compares with, and the rate above which it fires, so the chart can draw the limit. While it is off there are no
+    spike events to mark, so `detected` holds where it would have fired, worked out from the stored counts."""
     out = SERVED.rate_series(span, now=now)
     sm = SERVED.rate_summary(now=now)
-    out.update(span=span, now=round(now or time.time(), 1), recent=sm["recent"], recent_s=sm["recent_s"], alert=None)
-    if "spike" in ALERT_ON:
+    out.update(span=span, now=round(now or time.time(), 1), recent=sm["recent"], recent_s=sm["recent_s"], alert=None, detected=None)
+    if "spike" not in ALERT_ON:
+        out["detected"] = dict(factor=ALERT_SPIKE_FACTOR, min_rps=ALERT_SPIKE_MIN_RPS,
+                               spikes=SERVED.spikes(span, ALERT_SPIKE_FACTOR, ALERT_SPIKE_MIN_RPS, now=now))
+    else:
         usual = sm["usual"]
         out["alert"] = dict(factor=ALERT_SPIKE_FACTOR, min_rps=ALERT_SPIKE_MIN_RPS, usual=usual, baseline_s=sm["baseline_s"],
                             threshold=None if usual is None else max(ALERT_SPIKE_MIN_RPS, ALERT_SPIKE_FACTOR * usual))

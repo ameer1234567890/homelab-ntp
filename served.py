@@ -11,7 +11,7 @@ File format, one JSON value per line:
   [minute, ntp, drops, nke, raw_ntp, raw_drops, raw_nke] same, plus chrony's counters at that moment (the last one is
                                                          the reference for the next difference after a restart)
 Counters are [ntp requests, dropped requests, NTS-KE connections]."""
-import json, math, os, threading, time
+import bisect, json, math, os, threading, time
 
 WINDOWS = {"1h": 60, "24h": 24 * 60, "7d": 7 * 24 * 60, "30d": 30 * 24 * 60}     # in minutes
 RETAIN_MINUTES = WINDOWS["30d"] + 60                                                # a little slack beyond the longest window
@@ -176,6 +176,37 @@ class Served:
             usual = base[mid] if len(base) % 2 else (base[mid - 1] + base[mid]) / 2
         return dict(recent=sum(v[0] for v in rec) / (rm * 60), drops=sum(v[1] for v in rec) / (rm * 60), peak=max(v[0] for v in rec) / 60,
                     usual=usual, minutes=len(base), recent_s=rm * 60, baseline_s=bm * 60)
+
+    def spikes(self, span, factor, floor, now=None, recent=300, baseline=86400, min_minutes=60):
+        """Where the request-spike rule would have fired in the last `span` seconds, for the chart when that alert is off:
+        [[start, end (None while it lasts), highest recent rate, usual rate at the start], ...], oldest first. Each minute is
+        judged as rate_summary() would have judged it then, with the alert's hysteresis (it ends half way back to usual)."""
+        now = self.now() if now is None else now
+        cur, rm, bm = int(now // 60), max(1, recent // 60), max(1, baseline // 60)
+        first = cur - math.ceil(span / 60)
+        with self.lock: ntp = {m: v[0] for m, v in self.buckets.items()}
+        if not ntp: return []
+        start = max(first - bm, min(ntp))          # begin early, so a spike already under way at the left edge is known
+        usual_of = sorted(ntp[m] for m in range(start - rm - bm, start - rm) if m in ntp)     # the baseline window, kept sorted
+        total = sum(ntp.get(m, 0) for m in range(start - rm, start))
+        out, open_ = [], None
+        for t in range(start, cur + 1):            # judged at the start of minute t, on the whole minutes before it
+            n = len(usual_of)
+            if n >= min_minutes:
+                usual = (usual_of[(n - 1) // 2] + usual_of[n // 2]) / 120
+                rate = total / (rm * 60)
+                need = factor if open_ is None else 1 + (factor - 1) / 2
+                if rate >= floor and rate >= need * usual and rate > 0:
+                    if open_ is None: open_ = [t * 60, None, rate, usual]
+                    open_[2] = max(open_[2], rate)
+                elif open_ is not None:
+                    open_[1] = t * 60; out.append(open_); open_ = None
+            total += ntp.get(t, 0) - ntp.get(t - rm, 0)          # move both windows on by one minute
+            if t - rm in ntp: bisect.insort(usual_of, ntp[t - rm])
+            if t - rm - bm in ntp: del usual_of[bisect.bisect_left(usual_of, ntp[t - rm - bm])]
+        if open_ is not None: out.append(open_)
+        since = first * 60
+        return [[a, b, round(r, 4), round(u, 4)] for a, b, r, u in out if (b is None or b >= since)]
 
     def flush(self, now=None):
         with self.lock: self._flush(self.now() if now is None else now)
