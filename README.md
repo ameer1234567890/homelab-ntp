@@ -343,7 +343,7 @@ static/style.css   the page's styles: light and dark theme as CSS variables, res
 static/app.js      the dashboard's JavaScript (no build step, no libraries)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
 docs/            reference tables: environment variables and the HTTP API
-watchdog.py      tells the supervisor when the dashboard has hung
+watchdog.py      the supervisor's restart delays, and when the dashboard has hung
 tests/           unit tests (chrony parsing, poller, history, per-source history, alerts, HTTP API, source names)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml

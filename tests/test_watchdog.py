@@ -20,6 +20,16 @@ class Decision(unittest.TestCase):
     def test_a_restart_gets_a_new_grace_period(self):
         self.check(60); self.check(30); self.check(30); self.dog.reset(); self.assertFalse(self.check(59)); self.assertEqual(self.dog.failures, 0)
 
+class Delay(unittest.TestCase):
+    def setUp(self):
+        self.t = [1000.0]; self.b = watchdog.Backoff(now=lambda: self.t[0])
+    def run_for(self, seconds):
+        self.b.started(); self.t[0] += seconds; return self.b.exited()
+    def test_quick_exits_double_the_delay_up_to_a_minute(self): self.assertEqual([self.run_for(1) for _ in range(8)], [3, 6, 12, 24, 48, 60, 60, 60])
+    def test_a_service_that_stayed_up_starts_over(self):
+        for _ in range(5): self.run_for(1)
+        self.assertEqual([self.run_for(60), self.run_for(1)], [3, 6])
+
 class Probe(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

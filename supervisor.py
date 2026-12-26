@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tiny init for homelab-ntp: runs gpsd, chronyd and the dashboard; restarts any that die,
-and a dashboard that hangs."""
+"""Tiny init for homelab-ntp: runs gpsd, chronyd and the dashboard; restarts any that die
+(waiting longer each time one keeps dying), and a dashboard that hangs."""
 import os, shlex, shutil, signal, subprocess, sys, time
 import watchdog
 
@@ -51,10 +51,13 @@ else:
 services["dashboard"] = [sys.executable, "-u", os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")]
 
 procs, stopping = {}, False
+backoff = {n: watchdog.Backoff() for n in services}
+retry_at = {}   # exited services -> when to start them again; waited for here without blocking the checks on the others
 dog = watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)
 def start(n):
     log(f"starting {n}: {' '.join(services[n])}")
     procs[n] = subprocess.Popen(services[n])
+    backoff[n].started()
     if n == "dashboard": dog.reset()
 
 def stop(*_):
@@ -68,9 +71,13 @@ for n in services:
 while not stopping:
     time.sleep(1)
     for n, p in list(procs.items()):
-        if p.poll() is not None and not stopping:
-            log(f"{n} exited with {p.returncode}; restarting in 3s")
-            time.sleep(3); start(n)
+        if stopping: break
+        if n in retry_at:
+            if time.monotonic() >= retry_at[n]: del retry_at[n]; start(n)
+        elif p.poll() is not None:
+            delay = backoff[n].exited()
+            log(f"{n} exited with {p.returncode}; restarting in {delay}s")
+            retry_at[n] = time.monotonic() + delay
     p = procs["dashboard"]
     if not stopping and p.poll() is None and dog.should_restart():
         log("dashboard is hung; stopping it so it can be restarted")

@@ -1,4 +1,5 @@
-"""Decides when the supervisor should restart a dashboard that is still running but no longer working."""
+"""The supervisor's restart decisions: how long to wait before starting a service that exited, and when a dashboard
+that is still running but no longer working should be restarted."""
 import http.client, time
 
 GRACE, EVERY, FAILS = 60, 30, 3   # seconds after a (re)start before the first check, seconds between checks, failures in a row
@@ -14,6 +15,20 @@ def probe(port, timeout=4):
     finally:
         c.close()
     return body if body.startswith("stuck") else None
+
+FIRST_DELAY, MAX_DELAY, STABLE = 3, 60, 60   # seconds; a service that ran for STABLE starts again from FIRST_DELAY
+
+class Backoff:
+    """One service's restart delay: 3, 6, 12, 24, 48, then 60 s while it keeps exiting soon after being started."""
+    def __init__(self, now=time.monotonic):
+        self.now, self.delay, self.since = now, None, 0.0
+    def started(self):
+        self.since = self.now()
+    def exited(self):
+        """Seconds to wait before starting it again."""
+        stable = self.now() - self.since >= STABLE
+        self.delay = FIRST_DELAY if stable or self.delay is None else min(self.delay * 2, MAX_DELAY)
+        return self.delay
 
 class Watchdog:
     def __init__(self, port, log=print, now=time.monotonic, probe=probe):
