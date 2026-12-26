@@ -4,6 +4,8 @@ services:
     image: ameer1234567890/homelab-ntp:latest
     restart: unless-stopped
     cap_add: [SYS_TIME]
+    # No GPS receiver? Delete or comment out the devices: line. Docker will not create the container if the device is missing.
+    # Also set GPS_ENABLED=0 below to hide the GPS panels and alerts (network time sources only).
     devices: ["/dev/ttyACM0:/dev/ttyACM0"]
     ports:
       - 123:123/udp
