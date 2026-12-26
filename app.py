@@ -383,8 +383,8 @@ def alert_tick():
 def alert_status():
     on = TELEGRAM.configured
     return dict(configured=on, monitoring=[c for c in alerts.RULES if c in ALERT_ON and (c not in ("gps", "sats") or GPS_EXPECTED)],
-                limits={"offset_ms": ALERT_OFFSET_MS, "min_sats": ALERT_MIN_SATS, "spike_factor": ALERT_SPIKE_FACTOR, "spike_min_rps": ALERT_SPIKE_MIN_RPS},
-                active=ALERTS.active(), last_sent=TELEGRAM.last_sent, last_error=TELEGRAM.last_error,
+                limits={"offset_ms": ALERT_OFFSET_MS, "min_sats": ALERT_MIN_SATS, "spike_factor": ALERT_SPIKE_FACTOR},
+                active=ALERTS.active(), last_error=TELEGRAM.last_error,
                 queued=TELEGRAM.q.qsize(), grace_left=max(0, int(ALERTS.grace - (time.time() - ALERTS.t0))) if on else 0)
 
 # ---- GNSS constellation names ----
@@ -465,7 +465,7 @@ def gps_snapshot():
     sats = [dict(prn=s.get("PRN"), el=_angle(s.get("el"), -90, 90), az=_angle(s.get("az"), 0, 360), snr=s.get("ss", 0), used=bool(s.get("used")),
                  gnss=gnss_id(s), gnss_name=GNSS.get(gnss_id(s), "Unknown")) for s in sky.get("satellites", [])]
     return clean(dict(connected=True, mode=t.get("mode", 0), lat=t.get("lat"), lon=t.get("lon"), alt=t.get("altMSL", t.get("alt")),
-        speed=t.get("speed"), time=t.get("time"), epx=t.get("epx"), epy=t.get("epy"), ept=t.get("ept"),
+        time=t.get("time"), ept=t.get("ept"),
         hdop=sky.get("hdop"), pdop=sky.get("pdop"), used=sum(s["used"] for s in sats), seen=len(sats),
         sats=sats, age=time.time() - gps.get("seen", 0), error=gps.get("error"), receiver=gps_receiver()))
 

@@ -317,7 +317,7 @@ class Telegram:
         self.token, self.chat_id, self.api = token or "", str(chat_id or ""), api.rstrip("/")
         self.urlopen, self.sleep, self.log, self.now = urlopen, sleep, log, now
         self.report = report or (lambda *a, **k: None)
-        self.q, self.last_error, self.last_sent, self._thread = queue.Queue(maxsize=queue_size), None, None, None
+        self.q, self.last_error, self._thread = queue.Queue(maxsize=queue_size), None, None
 
     @property
     def configured(self): return bool(self.token and self.chat_id)
@@ -346,7 +346,7 @@ class Telegram:
         ok, err, _, _ = self.send_once(text)
         if ok:
             if self.last_error: self.report("ok", "telegram", "Telegram delivery works again", "The test message was delivered.")
-            self.last_sent, self.last_error = self.now(), None
+            self.last_error = None
         else:
             self.report("warn", "telegram", "Telegram test message failed", err or "")
             self.last_error = err
@@ -376,7 +376,7 @@ class Telegram:
             what = html.unescape(re.sub(r"<[^>]+>", "", text)).strip().splitlines()[0][:120] if text.strip() else ""
             if ok:
                 if self.last_error: self.report("ok", "telegram", "Telegram delivery recovered", f"Delivered: {what}")
-                self.last_sent, self.last_error = self.now(), None; return True
+                self.last_error = None; return True
             if err != self.last_error:
                 self.log(f"alerts: {err}")
                 self.report("warn", "telegram", "Telegram delivery failing",

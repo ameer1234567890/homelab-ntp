@@ -248,6 +248,8 @@ History is kept as one sample per 10 s for 24 hours (8,640 samples, roughly 350 
 | `POST /api/alerts/test` | Body `{}`; sends a test message to Telegram. Returns `{ok, error}`. Same origin rules as above, and limited to one per 5 s |
 | `GET /healthz` | Returns `ok` (used by the Docker health check) |
 
+The API sends only what the dashboard itself reads, plus the fields listed above that are documented for other clients. A field nobody uses is removed rather than kept "just in case" (a test fails if one appears). If you build on the API and miss a field that older versions sent, such as `gps.speed`, `gps.epx`, `gps.epy`, `chrony.server.cmd_hits`, `alerts.last_sent` or `alerts.limits.spike_min_rps`, say so and it can come back with a README entry.
+
 ## Troubleshooting
 
 **A "demo data" badge appears.** The backend is running with `DEMO=1`, which shows simulated data. Remove that variable to see real data. Demo mode is never enabled automatically.

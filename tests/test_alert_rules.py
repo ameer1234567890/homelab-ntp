@@ -134,7 +134,7 @@ class Status(unittest.TestCase):
         with mock.patch.object(app, "ALERT_ON", {"sync", "offset", "sats"}), mock.patch.object(app, "GPS_EXPECTED", False):
             self.assertEqual(app.alert_status()["monitoring"], ["sync", "offset"])
         with mock.patch.object(app, "ALERT_ON", set(alerts.RULES)), mock.patch.object(app, "GPS_EXPECTED", True):
-            st = app.alert_status(); self.assertEqual(st["monitoring"], list(alerts.RULES)); self.assertEqual(set(st["limits"]), {"offset_ms", "min_sats", "spike_factor", "spike_min_rps"})
+            st = app.alert_status(); self.assertEqual(st["monitoring"], list(alerts.RULES)); self.assertEqual(set(st["limits"]), {"offset_ms", "min_sats", "spike_factor"})
     def test_alert_tick_passes_the_configured_limits(self):
         with mock.patch.object(app, "DEMO", False), mock.patch.object(app, "ALERT_OFFSET_MS", 5.0), mock.patch.object(app, "ALERT_MIN_SATS", 6), \
              mock.patch.object(app, "ALERT_ON", {"offset", "sats"}), mock.patch.object(app, "GPS_EXPECTED", True), mock.patch.object(app.alerts, "evaluate", return_value=None) as ev:

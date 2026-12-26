@@ -121,7 +121,7 @@ class Wiring(unittest.TestCase):
         self.old = dict(app.state)
     def tearDown(self): mock.patch.stopall(); app.state.clear(); app.state.update(self.old)
     def chrony(self, hits, drops=0, nke=0):
-        return dict(tracking=dict(refid="GPS", offset=0.0, freq_ppm=0.0), sources=[], server=dict(ntp_hits=hits, ntp_drops=drops, nke_hits=nke, cmd_hits=0))
+        return dict(tracking=dict(refid="GPS", offset=0.0, freq_ppm=0.0), sources=[], server=dict(ntp_hits=hits, ntp_drops=drops, nke_hits=nke))
     def test_poll_counts_the_difference_between_polls(self):
         for h in (10, 25, 25, 40):
             with mock.patch.object(app, "read_chrony", return_value=self.chrony(h)): app.poll_once()

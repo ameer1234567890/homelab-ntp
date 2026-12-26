@@ -87,9 +87,9 @@ def demo(gps_enabled, gnss):
                  dict(mode="^", state="+", name="192.168.1.1", host="192.168.1.1", stratum=2, poll=6, reach="377", lastrx=ago("192.168.1.1"), offset=so("192.168.1.1"), error=1.5e-3,
                       stats=dict(np=20, span=1300, freq_ppm=0.031, skew_ppm=0.07, std_dev=2.2e-4))],
         activity=dict(online=5, offline=0, burst_online=0, burst_offline=0, unresolved=1),
-        server=dict(ntp_hits=int(t % 100000), nke_hits=12, cmd_hits=int(t % 5000), ntp_drops=0))
-    g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, speed=0.0, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-             epx=3.2, epy=3.8, ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4,
+        server=dict(ntp_hits=int(t % 100000), nke_hits=12, ntp_drops=0))
+    g = dict(connected=True, mode=3, lat=4.6919, lon=73.0, alt=2.1, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+             ept=0.005, hdop=0.9, pdop=1.6, used=sum(s["used"] for s in sats), seen=len(sats), sats=sats, age=0.4,
              receiver=dict(driver="u-blox", subtype="SW 3.01 (107888),HW 00080000", subtype1=None, path="/dev/ttyACM0", bps=9600, gpsd="3.25"))
     if not gps_enabled:   # same fake data minus the GPS source: the network source takes over as reference
         ch["sources"] = [s for s in ch["sources"] if s["name"] != "GPS"]

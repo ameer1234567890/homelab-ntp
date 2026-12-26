@@ -82,7 +82,7 @@ def parse_serverstats(rows):
     if not rows: raise ParseError("chronyc serverstats: empty output")
     s = rows[0]; c = "serverstats"; _need(s, c, 4)
     return dict(ntp_hits=_int(s, 0, c, "NTP packets"), nke_hits=_int(s, 1, c, "NTS-KE connections"),
-                cmd_hits=_int(s, 2, c, "command packets"), ntp_drops=_int(s, 3, c, "NTP drops"))
+                ntp_drops=_int(s, 3, c, "NTP drops"))                    # (column 2 is the number of command packets: nothing uses it)
 
 def chronyc(*args, numeric=False, original=False):
     """numeric: print IP addresses (-n, no slow reverse DNS). original: print names as written in chrony.conf (-N)."""

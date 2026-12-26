@@ -181,7 +181,7 @@ class TelegramTests(unittest.TestCase):
     def test_retries_with_backoff_until_delivered(self):
         t = self.tg(http_error(500, {}), urllib.error.URLError("down"), {"ok": True})
         t.q.put(("msg", t.now())); self.assertTrue(t.deliver_next())
-        self.assertEqual(self.sleeps, [5, 15]); self.assertEqual(len(self.net.requests), 3); self.assertIsNone(t.last_error); self.assertEqual(t.last_sent, self.clock.t)
+        self.assertEqual(self.sleeps, [5, 15]); self.assertEqual(len(self.net.requests), 3); self.assertIsNone(t.last_error)
     def test_permanent_failure_is_not_retried_but_is_recorded(self):
         t = self.tg(http_error(403, {"description": "bot was blocked by the user"}))
         t.q.put(("msg", t.now())); self.assertFalse(t.deliver_next())
@@ -207,7 +207,7 @@ class TelegramTests(unittest.TestCase):
         for m in ("a", "b", "c"): t.enqueue(m)
         self.assertEqual([t.q.get_nowait()[0], t.q.get_nowait()[0]], ["b", "c"])
     def test_send_test_reports_and_records(self):
-        t = self.tg({"ok": True}); self.assertEqual(t.send_test("x"), {"ok": True, "error": None}); self.assertEqual(t.last_sent, self.clock.t)
+        t = self.tg({"ok": True}); self.assertEqual(t.send_test("x"), {"ok": True, "error": None})
         t = self.tg(http_error(401, {"description": "Unauthorized"})); r = t.send_test("x"); self.assertFalse(r["ok"]); self.assertIn("401", r["error"]); self.assertEqual(t.last_error, r["error"])
     def test_worker_thread_delivers(self):
         t = self.tg({"ok": True}); t.enqueue("hi")

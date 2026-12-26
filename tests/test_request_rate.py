@@ -185,7 +185,7 @@ class Api(unittest.TestCase):
             a = self.get("/api/request-rate")[1]["alert"]; self.assertEqual((a["usual"], a["threshold"]), (None, None))
     def test_status_lists_the_rule_and_its_limits(self):
         with mock.patch.object(app, "ALERT_ON", {"sync", "spike"}):
-            st = app.alert_status(); self.assertIn("spike", st["monitoring"]); self.assertEqual((st["limits"]["spike_factor"], st["limits"]["spike_min_rps"]), (3.0, 5.0))
+            st = app.alert_status(); self.assertIn("spike", st["monitoring"]); self.assertEqual(st["limits"]["spike_factor"], 3.0); self.assertNotIn("spike_min_rps", st["limits"])       # (the floor is in /api/request-rate, which the page reads)
         self.assertNotIn("spike", app.alert_status()["monitoring"])
 
 class Tick(unittest.TestCase):
