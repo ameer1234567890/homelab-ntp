@@ -1,7 +1,7 @@
 """Friendly names for time sources (stdlib only, pure functions).
 
 chronyc can print a source two ways: `-n` gives its IP address (stable identity), `-N` gives the name from the
-configuration (time.cloudflare.com, us.pool.ntp.org). join_names() pairs the two, provider_name() turns well-known
+configuration (time.cloudflare.com, pool.ntp.org). join_names() pairs the two, provider_name() turns well-known
 hostnames into brand names, and decorate() produces what the UI shows: display name, key for manual renaming, IP.
 """
 import ipaddress
