@@ -49,6 +49,7 @@ class OverHttp(unittest.TestCase):
         hist = app.History(None, 10); demodata.seed_demo_history(hist); srcs = SourceHistory(None); demodata.seed_demo_source_history(srcs); sv = served.Served(None); demodata.seed_demo_served(sv)
         log = events.EventLog(None); demodata.seed_demo_events(log); ch, g = demodata.demo(True, app.GNSS)
         for p in (mock.patch.object(app, "EVENTS", log), mock.patch.object(app, "HISTORY", hist), mock.patch.object(app, "SRCHIST", srcs), mock.patch.object(app, "SERVED", sv), mock.patch.dict(app.state, {"chrony": ch, "gps": g, "error": None})): p.start()
+        mock.patch.object(app, "poll_age", return_value=0.0).start()   # no poller runs here, so /healthz would go stale
     def tearDown(self): mock.patch.stopall()
     def get(self, path, accept=None, method="GET"):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5); c.request(method, path, headers={"Accept-Encoding": accept} if accept is not None else {})

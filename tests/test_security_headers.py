@@ -87,6 +87,7 @@ class OnEveryResponse(unittest.TestCase):
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), app.H); cls.port = cls.srv.server_address[1]; threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
     @classmethod
     def tearDownClass(cls): cls.srv.shutdown(); cls.srv.server_close()
+    def setUp(self): mock.patch.object(app, "poll_age", return_value=0.0).start(); self.addCleanup(mock.patch.stopall)   # no poller runs here, so /healthz would go stale
     def call(self, method, path, body=None, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5); c.request(method, path, body=body, headers=headers or {}); r = c.getresponse(); data = r.read(); h = dict(r.getheaders()); c.close(); return r.status, h, data
     J = {"Content-Type": "application/json"}

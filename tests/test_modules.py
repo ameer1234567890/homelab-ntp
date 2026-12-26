@@ -28,7 +28,7 @@ class Binding(unittest.TestCase):
     def test_the_handler_serves_whatever_its_context_holds_when_the_request_arrives(self):
         class Store:                                                      # a stand-in for the history store: no application anywhere
             def query(self, span): return {"span": span, "points": [], "from": "the fake"}
-        ctx = SimpleNamespace(HIST_RANGES={"1h": 3600}, HISTORY=Store(), EVENTS=events.EventLog(None), ALERTS=SimpleNamespace(active=lambda: []))
+        ctx = SimpleNamespace(HIST_RANGES={"1h": 3600}, HISTORY=Store(), EVENTS=events.EventLog(None), poll_age=lambda: 0.0, HEALTH_MAX_AGE=30.0, ALERTS=SimpleNamespace(active=lambda: []))
         srv = ThreadingHTTPServer(("127.0.0.1", 0), httpapi.make_handler(ctx)); threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             def get(path):

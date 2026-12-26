@@ -491,6 +491,12 @@ def request_rate_payload(span, now=None):
 
 
 
+# /healthz turns 503 when chrony has not been read successfully for this long. The floor leaves room for a slow poll (each chronyc call may take 5 s).
+HEALTH_MAX_AGE = max(30.0, 5 * POLL)
+# When that last happened, on the monotonic clock: this box disciplines the wall clock, which can step. It starts at startup, so the first poll gets the same allowance.
+_polled_at = [time.monotonic()]
+def poll_age(): return time.monotonic() - _polled_at[0]
+
 def set_error(msg):
     """Record a backend error (keeps the time it started) and log it once per distinct message."""
     with lock:
@@ -512,6 +518,7 @@ def poll_once():
             took = time.time() - state["error_since"]; log(f"recovered after {took:.0f}s")
             record("ok", "chrony", "chrony status readable again", f"Unreadable for {alerts.fmt_dur(took)}.")
         state.update(chrony=ch, gps=g, updated=time.time(), error=None, error_since=None)
+        _polled_at[0] = time.monotonic()
         global _seen_warns
         now_warns = set(ch.get("warnings") or [])
         for w in sorted(now_warns - _seen_warns)[:3]: record("warn", "chrony", "chrony output could not be fully read", w)   # once per distinct warning

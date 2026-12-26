@@ -172,7 +172,10 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError: limit = 200
             levels = {x for x in q.get("level", [""])[0].split(",") if x in events.LEVELS}
             return self.send(200, json.dumps({"rev": self.ctx.EVENTS.rev, "events": self.ctx.EVENTS.query(limit, levels), "active": self.ctx.ALERTS.active()}).encode(), "application/json")
-        if p == "/healthz": return self.send(200, b"ok", "text/plain")
+        if p == "/healthz":
+            age = self.ctx.poll_age()
+            if age > self.ctx.HEALTH_MAX_AGE: return self.send(503, f"stale: no successful chrony poll for {age:.0f}s".encode(), "text/plain")
+            return self.send(200, b"ok", "text/plain")
         if p in ASSETS or p in PAGE_FILES:   # fixed whitelists, so no path from the request ever reaches the filesystem
             name, ctype = ASSETS.get(p) or PAGE_FILES[p]
             try:
