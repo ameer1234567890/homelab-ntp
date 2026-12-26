@@ -316,14 +316,24 @@ let hoverEv=null,evMarks=(()=>{try{return localStorage.getItem('chartEvents')!==
 $('evMk').checked=evMarks;
 $('evMk').onchange=()=>{evMarks=$('evMk').checked;try{localStorage.setItem('chartEvents',evMarks?'1':'0')}catch(e){}hoverEv=null;cvEl.style.cursor='';drawOffset()};
 const MARK_LEVEL={e:'error',w:'warn',o:'ok'};
-function chartMarkEvents(list,x0,x1){   // a flapping row stands for many events: each of its transitions gets its own marker
+function chartMarkEvents(list,x0,x1,kinds=CHART_KINDS){   // a flapping row stands for many events: each of its transitions gets its own marker
   const out=[];
-  for(const e of list||[]){if(!CHART_KINDS.has(e.kind))continue;
+  for(const e of list||[]){if(!kinds.has(e.kind))continue;
     if(e.marks&&e.marks.length)for(const m of e.marks)out.push({...e,t:m[0],level:MARK_LEVEL[m[1]]||e.level});
     else out.push(e)}
   return out.filter(e=>e.level in MK_COLOR&&e.t>=x0&&e.t<=x1).sort((a,b)=>a.t-b.t)}
-function evAt(mx){   // events whose marker is within 6 px of x, nearest first
-  if(!geom||!geom.marks)return[];return geom.marks.filter(m=>Math.abs(m.px-mx)<=6).sort((a,b)=>Math.abs(a.px-mx)-Math.abs(b.px-mx)).map(m=>m.e)}
+function drawMark(x,px,bottom,level,hot){   // a vertical line with a small flag at the top
+  x.globalAlpha=hot?1:.65;x.strokeStyle=x.fillStyle=css(MK_COLOR[level]);x.lineWidth=hot?2.4:1.3;x.setLineDash([]);
+  x.beginPath();x.moveTo(px,9);x.lineTo(px,bottom);x.stroke();
+  x.beginPath();x.moveTo(px-4.5,1.5);x.lineTo(px+4.5,1.5);x.lineTo(px,9);x.closePath();x.fill();x.globalAlpha=1}
+function showMarkTip(tip,hits,px,w){
+  const o={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'};
+  tip.innerHTML=hits.slice(0,4).map(e=>`<div class="ev1"><span class="mk ${esc(e.level)}"></span><b>${esc(e.title)}</b><div class="foot">${esc(tfmt(e.t,o))}${localTimes(e.detail,e.t).split('\n')[0]?' · '+esc(localTimes(e.detail,e.t).split('\n')[0].slice(0,110)):''}</div></div>`).join('')
+    +(hits.length>4?`<div class="foot">+${hits.length-4} more here</div>`:'')+'<div class="foot">Click to see it in the Events panel</div>';
+  tip.hidden=false;const tw=tip.offsetWidth;let left=px+14;if(left+tw>w-4)left=px-14-tw;
+  tip.style.left=Math.max(4,left)+'px';tip.style.top='22px'}
+function evAt(mx,g=geom){   // events whose marker is within 6 px of x, nearest first
+  if(!g||!g.marks)return[];return g.marks.filter(m=>Math.abs(m.px-mx)<=6).sort((a,b)=>Math.abs(a.px-mx)-Math.abs(b.px-mx)).map(m=>m.e)}
 function openEvent(e){   // jump to the event in the Events panel, expanded (clearing whatever hides it)
   if($('evProb').checked&&e.level==='ok')$('evProb').checked=false;
   const vis=((evData&&evData.events)||[]).filter(x=>!$('evProb').checked||isProblem(x));
@@ -353,9 +363,7 @@ function drawOffset(){
   geom.marks=[];
   if(evMarks)chartMarkEvents(evData&&evData.events,x0,x1).forEach(e=>{
     const px=X(e.t),hot=!!hoverEv&&hoverEv.includes(e);geom.marks.push({e,px});
-    x.globalAlpha=hot?1:.65;x.strokeStyle=x.fillStyle=css(MK_COLOR[e.level]);x.lineWidth=hot?2.4:1.3;x.setLineDash([]);
-    x.beginPath();x.moveTo(px,9);x.lineTo(px,h-B);x.stroke();
-    x.beginPath();x.moveTo(px-4.5,1.5);x.lineTo(px+4.5,1.5);x.lineTo(px,9);x.closePath();x.fill();x.globalAlpha=1});
+    drawMark(x,px,h-B,e.level,hot)});
   // split at gaps so missing data is shown as missing, not interpolated
   const segs=[];let cur=[];pts.forEach((p,i)=>{if(i&&p[0]-pts[i-1][0]>gap){segs.push(cur);cur=[]}cur.push(p)});segs.push(cur);
   const acc=css('--acc');
@@ -374,11 +382,7 @@ function drawOffset(){
 function showTip(){
   const tip=$('tip'),pts=H.points||[];
   if(hoverEv&&hoverEv.length&&geom){
-    const o={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'},px=geom.X(hoverEv[0].t),first=hoverEv.slice(0,4);
-    tip.innerHTML=first.map(e=>`<div class="ev1"><span class="mk ${esc(e.level)}"></span><b>${esc(e.title)}</b><div class="foot">${esc(tfmt(e.t,o))}${localTimes(e.detail,e.t).split('\n')[0]?' · '+esc(localTimes(e.detail,e.t).split('\n')[0].slice(0,110)):''}</div></div>`).join('')
-      +(hoverEv.length>4?`<div class="foot">+${hoverEv.length-4} more here</div>`:'')+'<div class="foot">Click to see it in the Events panel</div>';
-    tip.hidden=false;const tw=tip.offsetWidth;let left=px+14;if(left+tw>geom.w-4)left=px-14-tw;
-    tip.style.left=Math.max(4,left)+'px';tip.style.top='22px';return}
+    showMarkTip(tip,hoverEv,geom.X(hoverEv[0].t),geom.w);return}
   if(hoverIdx==null||!geom||hoverIdx>=pts.length){tip.hidden=true;return}
   const p=pts[hoverIdx],px=geom.X(p[0]),band=p[3]-p[2]>.005,bk=H.bucket||0;
   const o={month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'};if(bk<60)o.second='2-digit';
@@ -499,7 +503,8 @@ scEl.addEventListener('pointerleave',()=>{if(sHover!=null){sHover=null;drawSrc()
 
 // ---- NTP request rate over time (from the persistent request counter), with the spike alert's limit ----
 const RATE_SPAN={'1h':3600,'6h':21600,'24h':86400,'7d':604800,'30d':2592000};
-let RR={points:[],span:86400,now:0,alert:null,recent:null,recent_s:300},rrLoaded=false,rHover=null,rGeom=null,rBusy=null,rTimer=null,
+const RATE_KINDS=new Set(['spike']);   // marked where the alert was raised and where it cleared (from the event log)
+let rHoverEv=null,RR={points:[],span:86400,now:0,alert:null,recent:null,recent_s:300},rrLoaded=false,rHover=null,rGeom=null,rBusy=null,rTimer=null,
     rRange=(()=>{try{const r=localStorage.getItem('rateRange');return r in RATE_SPAN?r:'24h'}catch(e){return'24h'}})();
 function fmtRate(v){return v>=100?Math.round(v).toLocaleString():v>=10?v.toFixed(1):v>=0.01?v.toFixed(2):v>0?'<0.01':'0'}   // requests per second, short
 function rateTickLabel(v,step){   // round ticks: only the decimals the step needs, and k for thousands
@@ -516,7 +521,7 @@ function drawRate(){
   const cv=$('rchart'),dpr=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
   cv.width=w*dpr;cv.height=h*dpr;const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,w,h);
   const pts=RR.points||[],al=RR.alert,tip=$('rtip');rGeom=null;x.font='11px system-ui';x.fillStyle=css('--mute');
-  $('rLimitKey').hidden=!(al&&al.threshold!=null);
+  $('rLimitKey').hidden=!(al&&al.threshold!=null);$('rSpikeKey').hidden=true;
   $('rNote').textContent=al?(al.usual==null?`Spike alert on (fires at ${al.factor}× the usual rate and at least ${fmtRate(al.min_rps)} req/s), but it is still learning what is usual: it needs about an hour of data.`
       :`Spike alert on: fires when the last ${Math.round((RR.recent_s||300)/60)} minutes average at least ${al.factor}× the usual ${fmtRate(al.usual)} req/s (median minute of the previous day), and at least ${fmtRate(al.min_rps)} req/s. Now: ${fmtRate(RR.recent||0)} req/s.`)
     :'Spike alert is off. Set ALERT_SPIKE_FACTOR (for example 3) to be told when the request rate jumps to that many times its usual level.';
@@ -538,7 +543,11 @@ function drawRate(){
   line(1,'#2563eb',1.6);line(2,'#e11d48',1.2);
   if(limit!=null){x.setLineDash([5,4]);x.strokeStyle=css('--mute');x.lineWidth=1.2;x.beginPath();x.moveTo(L,Y(limit));x.lineTo(w-R,Y(limit));x.stroke();x.setLineDash([])}
   x.restore();
-  if(rHover!=null){const t=x0+(rHover-L)/(w-L-R)*(x1-x0);let b=pts[0];pts.forEach(p=>{if(Math.abs(p[0]-t)<Math.abs(b[0]-t))b=p});
+  rGeom.marks=chartMarkEvents(evData&&evData.events,x0,x1,RATE_KINDS).map(e=>({e,px:X(e.t)}));
+  rGeom.marks.forEach(m=>drawMark(x,m.px,h-B,m.e.level,!!rHoverEv&&rHoverEv.some(e=>e.id===m.e.id&&e.t===m.e.t)));
+  $('rSpikeKey').hidden=!rGeom.marks.length;
+  if(rHoverEv)showMarkTip(tip,rHoverEv,X(rHoverEv[0].t),w);
+  else if(rHover!=null){const t=x0+(rHover-L)/(w-L-R)*(x1-x0);let b=pts[0];pts.forEach(p=>{if(Math.abs(p[0]-t)<Math.abs(b[0]-t))b=p});
     x.strokeStyle=css('--mute');x.lineWidth=1;x.setLineDash([3,3]);x.beginPath();x.moveTo(X(b[0]),T);x.lineTo(X(b[0]),h-B);x.stroke();x.setLineDash([]);
     x.beginPath();x.arc(X(b[0]),Y(b[1]),4,0,7);x.fillStyle=css('--card');x.fill();x.strokeStyle='#2563eb';x.lineWidth=2;x.stroke();
     tip.innerHTML=`<div class="tt">${tfmt(b[0],RR.span>172800?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit',second:(RR.bucket||60)<60?'2-digit':undefined})}</div>`
@@ -548,10 +557,12 @@ function drawRate(){
   }else tip.hidden=true;
 }
 const rcEl=$('rchart');
-rcEl.addEventListener('pointermove',e=>{if(!rGeom)return;const mx=e.clientX-rcEl.getBoundingClientRect().left,v=mx>=rGeom.L&&mx<=rGeom.w-rGeom.R?mx:null;if(v!==rHover){rHover=v;drawRate()}});
-rcEl.addEventListener('pointerleave',()=>{if(rHover!=null){rHover=null;drawRate()}});
+rcEl.addEventListener('pointermove',e=>{if(!rGeom)return;const mx=e.clientX-rcEl.getBoundingClientRect().left,hit=evAt(mx,rGeom),v=!hit.length&&mx>=rGeom.L&&mx<=rGeom.w-rGeom.R?mx:null;
+  rcEl.style.cursor=hit.length?'pointer':'';if(v!==rHover||hit.length||rHoverEv){rHover=v;rHoverEv=hit.length?hit:null;drawRate()}});
+rcEl.addEventListener('click',e=>{const hit=evAt(e.clientX-rcEl.getBoundingClientRect().left,rGeom);if(hit.length)openEvent(hit[0])});
+rcEl.addEventListener('pointerleave',()=>{if(rHover!=null||rHoverEv){rHover=rHoverEv=null;rcEl.style.cursor='';drawRate()}});
 $('rSel').addEventListener('click',e=>{const b=e.target.closest('button');if(!b||b.dataset.r===rRange)return;
-  rRange=b.dataset.r;try{localStorage.setItem('rateRange',rRange)}catch(err){}markRate();rrLoaded=false;RR={...RR,points:[]};rHover=null;drawRate();loadRate()});
+  rRange=b.dataset.r;try{localStorage.setItem('rateRange',rRange)}catch(err){}markRate();rrLoaded=false;RR={...RR,points:[]};rHover=rHoverEv=null;drawRate();loadRate()});
 markRate();
 
 function applyStatus(){

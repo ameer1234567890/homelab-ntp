@@ -192,6 +192,6 @@ class Wiring(unittest.TestCase):
                 self.assertEqual([e["title"] for e in ev.query()], ["chrony output could not be fully read", "chrony status readable again", "Cannot read chrony status"])
         finally: app.state.clear(); app.state.update(old); app._seen_warns = set()
     def test_demo_events_seed(self):
-        ev = events.EventLog(None); demodata.seed_demo_events(ev, now=100000.0); q = ev.query(); self.assertEqual(len(q), 6); self.assertTrue(all(e["t"] < 100000.0 for e in q))
+        ev = events.EventLog(None); demodata.seed_demo_events(ev, now=100000.0); q = ev.query(); self.assertEqual(len(q), 8); self.assertTrue(all(e["t"] < 100000.0 for e in q))
         self.assertEqual({e["level"] for e in q}, {"error", "ok", "warn"})
         flap = [e for e in q if e.get("flap")]; self.assertEqual(len(flap), 1); self.assertEqual(flap[0]["count"], 7); self.assertIn("flapped 7 times", flap[0]["title"])   # the demo shows the folding

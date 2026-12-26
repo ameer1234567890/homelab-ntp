@@ -54,7 +54,7 @@
 
   <div class="card c12" id="rateCard"><div class="lbl"><span>NTP request rate</span><span class="cact"><span class="seg sm" id="rSel" role="group" aria-label="Range"><button type="button" data-r="1h">1h</button><button type="button" data-r="6h">6h</button><button type="button" data-r="24h">24h</button><button type="button" data-r="7d">7d</button><button type="button" data-r="30d">30d</button></span></span></div>
     <div class="chartwrap"><canvas id="rchart" role="img" aria-label="NTP requests per second over time"></canvas><div class="tip" id="rtip" hidden></div></div>
-    <div class="legend" id="rLegend"><span><i style="background:#2563eb"></i>requests/s</span><span><i style="background:#e11d48"></i>dropped/s</span><span id="rLimitKey" hidden><i style="background:var(--mute)"></i>spike alert limit</span></div>
+    <div class="legend" id="rLegend"><span><i style="background:#2563eb"></i>requests/s</span><span><i style="background:#e11d48"></i>dropped/s</span><span id="rLimitKey" hidden><i style="background:var(--mute)"></i>spike alert limit</span><span id="rSpikeKey" hidden><i style="background:var(--bad)"></i>spike<i style="background:var(--ok);margin-left:10px"></i>back to normal</span></div>
     <div class="cmsg" id="rNote"></div></div>
 
   <div class="card c4" id="gpsCard"><div class="lbl">GPS <span id="fix"></span></div>

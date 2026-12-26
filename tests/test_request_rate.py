@@ -236,6 +236,11 @@ class Page(unittest.TestCase):
     def test_markup_range_memory_and_timers(self):
         for needle in ('id="rchart"', 'id="rSel"', 'id="rtip"', 'id="rNote"', "/api/request-rate?range=", "localStorage.getItem('rateRange')", "localStorage.setItem('rateRange',rRange)", "rTimer=setInterval(loadRate,30000)", "clearInterval(rTimer)"): self.assertIn(needle, HTML)
         for r in ("1h", "6h", "24h", "7d", "30d"): self.assertIn(f'data-r="{r}">{r}</button>', HTML.split('id="rSel"')[1][:600])
+    def test_spikes_are_marked_and_nothing_else(self):
+        code = HTML[HTML.index("const CHART_KINDS"):HTML.index("\n", HTML.index("const CHART_KINDS"))] + "\n" + HTML[HTML.index("const MARK_LEVEL"):HTML.index("function drawMark")] + re.search(r"const RATE_KINDS=.*?\n", HTML).group(0)
+        ev = [dict(t=20, level="error", kind="spike"), dict(t=30, level="error", kind="sync"), dict(t=40, level="ok", kind="spike"), dict(t=500, level="ok", kind="spike")]
+        out = subprocess.run(["node", "-e", code + f"\nconsole.log(JSON.stringify(chartMarkEvents({json.dumps(ev)},0,100,RATE_KINDS).map(e=>e.t)))"], capture_output=True, text=True, timeout=30, check=True)
+        self.assertEqual(json.loads(out.stdout), [20, 40])
     def test_the_card_redraws_with_the_others_on_theme_and_resize(self): self.assertIn("function draw(){drawOffset();drawSrc();drawRate()}", HTML)
     def test_the_limit_is_not_drawn_when_it_would_flatten_the_data(self): self.assertIn("al.threshold<=Math.max(hi,0.01)*4", HTML)
 

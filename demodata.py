@@ -18,6 +18,8 @@ def seed_demo_events(ev, now=None):
         (5 * 3600 - 20, "ok", "sync", "Time sync restored", "Reference GPS, offset +120 ns.\nResolved after 1m 0s."),
         (3 * 3600, "error", "falseticker", "Falseticker: time.google.com (216.239.35.0)", f"chrony excluded it from time selection: its offset (+212.40 ms) disagrees with the other sources.\nSince {events.iso_utc(now - 3 * 3600 - 70)}.\n\n· time.google.com (216.239.35.0): falseticker, stratum 1, reach 377, last reply 9s ago, offset +212.40 ms\n· Agreeing sources: GPS +80 ns"),
         (3 * 3600 - 600, "ok", "falseticker", "Source agrees again: time.google.com (216.239.35.0)", "Resolved after 10m 0s."),
+        (153 * 60, "error", "spike", "NTP request spike", "4.00 req/s over the last 5m, 6.0× the usual 0.67 req/s."),     # the burst in seed_demo_served
+        (145 * 60, "ok", "spike", "NTP request rate back to normal", "Resolved after 8m 0s."),
         (3600, "warn", "telegram", "Telegram delivery failing", "cannot reach Telegram: [Errno -3] Temporary failure in name resolution\nWill keep retrying.\nMessage: 🔴 ntp-1 · Time sync lost")]
     flaky, key = "ntp.flaky.example (203.0.113.7)", "falseticker:ntp.flaky.example (203.0.113.7)"
     def flapping():                                                         # a source that keeps dropping out: 7 outages, folded into one row
