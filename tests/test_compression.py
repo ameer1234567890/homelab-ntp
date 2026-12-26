@@ -69,7 +69,7 @@ class OverHttp(unittest.TestCase):
     def test_a_refusal_is_respected(self):
         for accept in ("identity", "gzip;q=0", "br", "deflate"): self.assertNotIn("Content-Encoding", self.get("/app.js", accept)[1], accept)
     def test_images_and_tiny_responses_are_never_gzipped_and_have_no_vary_when_not_text(self):
-        for path in ("/favicon.ico", "/icon-512.png", "/apple-touch-icon.png"):
+        for path in ("/favicon.ico", "/apple-touch-icon.png"):
             h = self.get(path, "gzip")[1]; self.assertNotIn("Content-Encoding", h, path); self.assertNotIn("Vary", h, path)
         st, h, body = self.get("/healthz", "gzip"); self.assertEqual((body, h.get("Content-Encoding")), (b"ok", None))
         st, h, body = self.get("/api/history?range=9h", "gzip"); self.assertEqual(st, 400); self.assertNotIn("Content-Encoding", h); self.assertIn("Accept-Encoding", h["Vary"])    # a small error body

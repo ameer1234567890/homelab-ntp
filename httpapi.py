@@ -76,8 +76,7 @@ def page_csp(page, frame_sources="'self'"):
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 ASSETS = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/favicon.svg": ("favicon.svg", "image/svg+xml"),
-          "/favicon.ico": ("favicon.ico", "image/x-icon"), "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
-          "/icon-512.png": ("icon-512.png", "image/png")}
+          "/favicon.ico": ("favicon.ico", "image/x-icon"), "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png")}
 
 PAGE_FILES = {"/app.js": ("app.js", "text/javascript; charset=utf-8"),         # the files the page is made of besides index.html; unlike the icons
               "/style.css": ("style.css", "text/css; charset=utf-8")}           # they are never cached (see route_get)
