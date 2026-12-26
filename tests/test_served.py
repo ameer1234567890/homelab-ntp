@@ -12,6 +12,12 @@ T0 = 1_800_000_000 - (1_800_000_000 % 60)      # a whole minute, a fixed "now"
 MIN, HOUR, DAY = 60, 3600, 86400
 
 
+def on_disk(path, **kw):
+    """A counter backed by a file, on the tests' clock: close() and any other call without `now` would otherwise use the real one,
+    and minutes around T0 would be folded away or not depending on the day the tests are run."""
+    return Served(path, now=lambda: T0, **kw)
+
+
 class Counting(unittest.TestCase):
     def test_first_reading_counts_everything_then_only_differences(self):
         s = Served(None)
@@ -56,62 +62,62 @@ class Persistence(unittest.TestCase):
     def lines(self):
         with open(self.path) as fh: return [json.loads(x) for x in fh]
     def test_survives_a_restart_and_does_not_double_count_when_only_the_app_restarted(self):
-        a = Served(self.path); a.observe((100, 4, 1), now=T0); a.observe((130, 4, 1), now=T0 + 10); a.close()
-        b = Served(self.path); self.assertEqual(b.load(now=T0 + 60), 1)
+        a = on_disk(self.path); a.observe((100, 4, 1), now=T0); a.observe((130, 4, 1), now=T0 + 10); a.close()
+        b = on_disk(self.path); self.assertEqual(b.load(now=T0 + 60), 1)
         self.assertEqual(b.windows(T0 + 60)["forever"], [130, 4, 1])
         self.assertEqual(b.observe((140, 4, 1), now=T0 + 70), [10, 0, 0])                # chronyd kept running: only the new 10
     def test_container_recreated_chronyd_starts_from_zero(self):
-        a = Served(self.path); a.observe((500, 7, 2), now=T0); a.close()
-        b = Served(self.path); b.load(now=T0 + HOUR)                                      # the new container reads the same volume
+        a = on_disk(self.path); a.observe((500, 7, 2), now=T0); a.close()
+        b = on_disk(self.path); b.load(now=T0 + HOUR)                                      # the new container reads the same volume
         self.assertEqual(b.observe((3, 0, 0), now=T0 + HOUR + 5), [3, 0, 0]); b.close()
-        c = Served(self.path); c.load(now=T0 + 2 * HOUR); w = c.windows(T0 + 2 * HOUR)
+        c = on_disk(self.path); c.load(now=T0 + 2 * HOUR); w = c.windows(T0 + 2 * HOUR)
         self.assertEqual((w["forever"], w["24h"], w["1h"]), ([503, 7, 2], [503, 7, 2], [0, 0, 0]))
     def test_repeated_restarts_keep_the_totals(self):
         t, raw = T0, 0
         for i in range(5):
-            s = Served(self.path); s.load(now=t)
+            s = on_disk(self.path); s.load(now=t)
             raw = 0 if i % 2 else raw                                                     # every other restart also restarts chronyd
             for _ in range(3): raw += 10; s.observe((raw, 0, 0), now=t); t += 10
             s.close(); t += 120
-        s = Served(self.path); s.load(now=t); self.assertEqual(s.windows(t)["forever"][0], 150)
+        s = on_disk(self.path); s.load(now=t); self.assertEqual(s.windows(t)["forever"][0], 150)
     def test_a_zero_first_reading_is_remembered(self):
-        a = Served(self.path); a.observe((0, 0, 0), now=T0); a.close()
-        b = Served(self.path); b.load(now=T0 + 10); self.assertEqual(b.last_raw, [0, 0, 0]); self.assertEqual(b.observe((4, 0, 0), now=T0 + 20), [4, 0, 0])
+        a = on_disk(self.path); a.observe((0, 0, 0), now=T0); a.close()
+        b = on_disk(self.path); b.load(now=T0 + 10); self.assertEqual(b.last_raw, [0, 0, 0]); self.assertEqual(b.observe((4, 0, 0), now=T0 + 20), [4, 0, 0])
     def test_nothing_written_until_flush_and_idle_polls_write_nothing(self):
-        s = Served(self.path); s.observe((5, 0, 0), now=T0); self.assertFalse(os.path.exists(self.path)); s.flush(T0); n = len(self.lines())
+        s = on_disk(self.path); s.observe((5, 0, 0), now=T0); self.assertFalse(os.path.exists(self.path)); s.flush(T0); n = len(self.lines())
         s.observe((5, 0, 0), now=T0 + 2); s.flush(T0 + 4); self.assertEqual(len(self.lines()), n)
     def test_old_minutes_are_folded_into_forever_and_removed_from_the_file(self):
-        a = Served(self.path); a.add(ntp=1000, now=T0 - 45 * DAY); a.add(ntp=7, now=T0 - 2 * DAY); a.observe((50, 0, 0), now=T0); a.close()
-        b = Served(self.path); kept = b.load(now=T0 + 60)
+        a = on_disk(self.path); a.add(ntp=1000, now=T0 - 45 * DAY); a.flush(T0 - 45 * DAY); a.add(ntp=7, now=T0 - 2 * DAY); a.observe((50, 0, 0), now=T0); a.close()
+        b = on_disk(self.path); kept = b.load(now=T0 + 60)
         w = b.windows(T0 + 60); self.assertEqual(w["30d"][0], 57); self.assertEqual(w["forever"][0], 1057); self.assertEqual(kept, 2)
         rows = self.lines(); self.assertEqual(rows[0]["base"], [1000, 0, 0]); self.assertTrue(all(isinstance(r, list) and r[0] >= (T0 - 31 * DAY) // 60 for r in rows[1:]))
-        c = Served(self.path); c.load(now=T0 + 120); self.assertEqual(c.windows(T0 + 120)["forever"][0], 1057)        # and it stays that way
+        c = on_disk(self.path); c.load(now=T0 + 120); self.assertEqual(c.windows(T0 + 120)["forever"][0], 1057)        # and it stays that way
     def test_since_survives_folding(self):
-        a = Served(self.path); a.add(ntp=1, now=T0 - 60 * DAY); a.add(ntp=1, now=T0); a.flush(T0 - 59 * DAY)   # written while the old minute is still inside retention (close() would use the real clock, which made this test depend on today's date)
-        b = Served(self.path); b.load(now=T0 + 1); self.assertEqual(b.windows(T0 + 1)["since"], T0 - 60 * DAY)
+        a = on_disk(self.path); a.add(ntp=1, now=T0 - 60 * DAY); a.add(ntp=1, now=T0); a.flush(T0 - 59 * DAY)   # written while the old minute is still inside retention
+        b = on_disk(self.path); b.load(now=T0 + 1); self.assertEqual(b.windows(T0 + 1)["since"], T0 - 60 * DAY)
     def test_duplicate_minutes_are_merged_at_startup(self):
-        a = Served(self.path); a.load(now=T0)
+        a = on_disk(self.path); a.load(now=T0)
         for i in range(5): a.observe((10 * (i + 1), 0, 0), now=T0 + i * 5); a.flush(T0 + i * 5)                         # one minute, five appended lines
         self.assertGreaterEqual(len(self.lines()), 5)
-        b = Served(self.path); b.load(now=T0 + 60); self.assertLessEqual(len(self.lines()), 2)               # base line + the one merged minute
+        b = on_disk(self.path); b.load(now=T0 + 60); self.assertLessEqual(len(self.lines()), 2)               # base line + the one merged minute
         self.assertEqual(b.windows(T0 + 60)["forever"][0], 50)
     def test_corrupt_lines_are_skipped_and_cleaned(self):
         with open(self.path, "w") as f:
             f.write("junk\n" + json.dumps([T0 // 60, 5, 1, 0, 5, 1, 0]) + "\n" + '[1,2]\n[-1,2,3,4]\n[true,1,1,1]\n{"base":"x"}\n')
-        s = Served(self.path, log=lambda *a: None); self.assertEqual(s.load(now=T0 + 10), 1)
+        s = on_disk(self.path, log=lambda *a: None); self.assertEqual(s.load(now=T0 + 10), 1)
         self.assertEqual(s.windows(T0 + 10)["forever"], [5, 1, 0]); self.assertEqual(len(self.lines()), 2)
     def test_file_is_compacted_while_running(self):
-        s = Served(self.path); s.load(now=T0); t = T0
+        s = on_disk(self.path); s.load(now=T0); t = T0
         for i in range(8 * 60):                                                       # 8 hours, a reading every minute, flushed every 30 s
             s.observe((i + 1, 0, 0), now=t); s.flush(t); s.flush(t + 30); t += MIN
         self.assertLessEqual(len(self.lines()), len(s.buckets) + 1 + served.COMPACT_EVERY // MIN * 2 + 2)
-        b = Served(self.path); b.load(now=t); self.assertEqual(b.windows(t)["forever"][0], 8 * 60)
+        b = on_disk(self.path); b.load(now=t); self.assertEqual(b.windows(t)["forever"][0], 8 * 60)
     def test_no_tmp_file_left_behind(self):
-        s = Served(self.path); s.add(ntp=1, now=T0 - 45 * DAY); s.add(ntp=1, now=T0); s.flush(T0); s.load(now=T0); s._rewrite(T0); self.assertFalse(os.path.exists(self.path + ".tmp"))
+        s = on_disk(self.path); s.add(ntp=1, now=T0 - 45 * DAY); s.add(ntp=1, now=T0); s.flush(T0); s.load(now=T0); s._rewrite(T0); self.assertFalse(os.path.exists(self.path + ".tmp"))
     def test_unwritable_path_and_no_path_never_raise(self):
         s = Served("/nonexistent-dir/x/s.jsonl", log=lambda *a: None); s.observe((5, 0, 0), now=T0); s.flush(T0); self.assertEqual(s.windows(T0)["forever"][0], 5)
         t = Served(None); t.observe((5, 0, 0), now=T0); t.flush(T0); t.close(); self.assertEqual(t.load(), 0)
-    def test_missing_file_is_fine(self): self.assertEqual(Served(self.path).load(now=T0), 0)
+    def test_missing_file_is_fine(self): self.assertEqual(on_disk(self.path).load(now=T0), 0)
 
 
 class Wiring(unittest.TestCase):
@@ -220,6 +226,6 @@ class IncrementalWindows(unittest.TestCase):
         s = Served(None); s.add(ntp=5, now=T0); w = s.windows(T0); w["1h"][0] = 999; w["forever"][0] = 999
         self.assertEqual(s.windows(T0)["1h"][0], 5); self.assertEqual(s.windows(T0)["forever"][0], 5)
     def test_load_rebuilds_the_sums(self):
-        path = os.path.join(tempfile.mkdtemp(), "s.jsonl"); a = Served(path); a.observe((10, 0, 0), now=T0); a.windows(T0); a.close()
-        b = Served(path); b.windows(T0); b.load(now=T0 + 5)                                                          # windows() before load(): the sums must not go stale
+        path = os.path.join(tempfile.mkdtemp(), "s.jsonl"); a = on_disk(path); a.observe((10, 0, 0), now=T0); a.windows(T0); a.close()
+        b = on_disk(path); b.windows(T0); b.load(now=T0 + 5)                                                          # windows() before load(): the sums must not go stale
         self.assertEqual(b.windows(T0 + 5)["1h"][0], 10); self.check(b, T0 + 5)
