@@ -13,7 +13,7 @@ Set these under `environment:` in `docker-compose.yml`. For the chrony config, r
 | `CHRONYD_ARGS` | `-d -x` | Arguments for chronyd. `-x` means it serves time but does **not** adjust the host clock; remove it to let chrony discipline the host clock |
 | `GPSD_LISTEN_ALL` | off | Set to `1` to expose gpsd on `:2947` to other machines (otherwise localhost only) |
 | `POLL_SECONDS` | `2` | How often the backend polls chrony and gpsd |
-| `DATA_DIR` | `/var/lib/chrony` | Where `ntp-served.jsonl` (request counts), `source-names.json` (your custom source names; `client-names.json` and `client-baselines.json` left by older versions are no longer used and can be deleted), `history.jsonl` and `source-history.jsonl` are stored |
+| `DATA_DIR` | `/var/lib/chrony` | Where `ntp-served.jsonl` (request counts), `source-names.json` (your custom source names; `client-names.json` and `client-baselines.json` left by older versions are no longer used and can be deleted), `history.jsonl`, `source-history.jsonl`, `events.jsonl` (the event log, unless `EVENTS_PERSIST=0`) and `alerts-active.json` (alerts still in progress) are stored |
 | `HISTORY_INTERVAL` | `10` | Seconds per stored history sample (polls within an interval are averaged) |
 | `HISTORY_PERSIST` | on | Set to `0` to keep history (the offset charts and the request counts) in memory only, nothing written to disk |
 | `GPSD_HOST` / `GPSD_PORT` | `127.0.0.1` / `2947` | Where the dashboard looks for gpsd |
