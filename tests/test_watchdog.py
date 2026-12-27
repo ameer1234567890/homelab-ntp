@@ -38,6 +38,27 @@ class Chrony(unittest.TestCase):
         with mock.patch.object(watchdog.subprocess, "run", side_effect=watchdog.subprocess.TimeoutExpired("chronyc", 8)):
             self.assertIn("no answer", watchdog.probe_chrony())
 
+class HungFromTheStart(unittest.TestCase):
+    def setUp(self):
+        self.t, self.answer, self.said = [0.0], "no answer", []
+        self.dog = watchdog.Watchdog(None, log=self.said.append, now=lambda: self.t[0], probe=lambda _: self.answer,
+                                     only_after_success=True, startup_limit=600)
+    def seconds_until_restart(self, at_most=3600):
+        began = self.t[0]
+        while self.t[0] - began < at_most:
+            self.t[0] += 30
+            if self.dog.should_restart(): return self.t[0] - began
+    def test_restarted_after_the_longer_limit_three_times_then_left_alone(self):
+        for _ in range(3):
+            self.assertEqual(self.seconds_until_restart(), 600); self.dog.reset()
+        self.assertIsNone(self.seconds_until_restart(86400)); self.assertIn("left alone", self.said[-1])
+    def test_once_it_answers_the_usual_count_applies(self):
+        self.seconds_until_restart(); self.dog.reset(); self.answer = None; self.assertIsNone(self.seconds_until_restart(120))
+        self.answer = "gone"; self.assertEqual(self.seconds_until_restart(), 90)
+    def test_only_chronyd_gets_it(self):
+        dogs = supervisor.watchdogs({"gpsd": [], "chronyd": [], "dashboard": []})
+        self.assertEqual({n: d.startup_limit for n, d in dogs.items()}, {"dashboard": None, "chronyd": 600, "gpsd": None})
+
 class Gpsd(unittest.TestCase):
     def listen(self):
         s = socket.socket(); self.addCleanup(s.close); s.bind(("127.0.0.1", 0)); s.listen(); return s

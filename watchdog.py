@@ -3,6 +3,7 @@ still running but no longer working (the dashboard, chronyd or gpsd) should be r
 import http.client, socket, subprocess, time
 
 GRACE, EVERY, FAILS = 60, 30, 3   # seconds after a (re)start before the first check, seconds between checks, failures in a row
+STARTUP_LIMIT, STARTUP_TRIES = 600, 3   # for one that has never answered: seconds to wait for it, and restarts before giving up
 
 def probe(port, timeout=4):
     """None if the dashboard is alive, else why not. A 503 because chrony cannot be read counts as alive: restarting
@@ -48,19 +49,28 @@ class Backoff:
         return self.delay
 
 class Watchdog:
-    def __init__(self, target, log=print, now=time.monotonic, probe=probe, name="dashboard", only_after_success=False):
-        """only_after_success: never restart a service that has not once answered. A setup where the check itself cannot
-        work would otherwise be restarted for ever."""
+    def __init__(self, target, log=print, now=time.monotonic, probe=probe, name="dashboard", only_after_success=False, startup_limit=None):
+        """only_after_success: do not restart on the usual count until the service has answered once. A setup where the check
+        itself cannot work would otherwise be restarted for ever. startup_limit: restart one that still has not answered that
+        many seconds after being started (hung from the beginning), but only STARTUP_TRIES times."""
         self.target, self.log, self.now, self.probe, self.name = target, log, now, probe, name
         self.armed = not only_after_success
+        self.startup_limit, self.tries = startup_limit, STARTUP_TRIES
         self.reset()
     def reset(self):   # call whenever the dashboard is started
-        self.failures, self.due = 0, self.now() + GRACE
+        self.failures, self.started, self.due = 0, self.now(), self.now() + GRACE
     def should_restart(self):
         if self.now() < self.due: return False
         self.due = self.now() + EVERY
         why = self.probe(self.target)
         if why is None: self.failures, self.armed = 0, True; return False
-        if not self.armed: return False
+        if not self.armed: return self._never_answered(why)
         self.failures += 1; self.log(f"{self.name} check {self.failures}/{FAILS} failed: {why}")
         return self.failures >= FAILS
+
+    def _never_answered(self, why):
+        if self.startup_limit is None or not self.tries or self.now() - self.started < self.startup_limit: return False
+        self.tries -= 1
+        self.log(f"{self.name} has not answered since it was started {self.startup_limit // 60:.0f} min ago: {why}"
+                 + ("" if self.tries else " (last restart for this; it is left alone from now on unless it answers)"))
+        return True

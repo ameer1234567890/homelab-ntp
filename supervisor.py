@@ -57,7 +57,7 @@ def build_services():
 def watchdogs(services):
     dogs = {"dashboard": watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)}
     if "chronyd" in services:
-        dogs["chronyd"] = watchdog.Watchdog(None, log=log, probe=watchdog.probe_chrony, name="chronyd", only_after_success=True)
+        dogs["chronyd"] = watchdog.Watchdog(None, log=log, probe=watchdog.probe_chrony, name="chronyd", only_after_success=True, startup_limit=watchdog.STARTUP_LIMIT)
     if "gpsd" in services:
         dogs["gpsd"] = watchdog.Watchdog(GPSD_PORT, log=log, probe=watchdog.probe_gpsd, name="gpsd", only_after_success=True)
     return dogs
@@ -88,7 +88,7 @@ class Supervisor:
             elif p.poll() is not None:
                 delay = self.backoff[n].exited()
                 self.log(f"{n} exited with {p.returncode}; restarting in {delay}s")
-                what = "stopped responding" if n in self.hung else f"exited with code {p.returncode}"
+                what = "was not responding" if n in self.hung else f"exited with code {p.returncode}"
                 self.hung.discard(n); self.report(n, f"It {what}; the supervisor restarts it after {delay}s.")
                 self.retry_at[n] = self.now() + delay
         for n, dog in self.dogs.items():

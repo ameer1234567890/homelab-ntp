@@ -68,7 +68,7 @@ class Loop(unittest.TestCase):
         told = []; self.sup.report = lambda *a: told.append(a); self.begin()
         self.procs["gpsd"].returncode = 1; self.dogs["chronyd"].hung = True; self.seconds(3)
         self.assertEqual([n for n, _ in told], ["gpsd", "chronyd"])
-        self.assertIn("exited with code 1", told[0][1]); self.assertIn("stopped responding", told[1][1])
+        self.assertIn("exited with code 1", told[0][1]); self.assertIn("was not responding", told[1][1])
     def test_nothing_is_restarted_while_stopping(self):
         self.begin(); self.procs["gpsd"].returncode = 1; self.dogs["dashboard"].hung = True; self.sup.stop(); self.seconds(10)
         self.assertEqual(len(self.events), 3)
