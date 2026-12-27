@@ -251,7 +251,7 @@ function renderAlerts(al){
   if(!al.configured){b.className='pill';b.innerHTML='🔕<span class="pt"> alerts off</span>';b.title='Telegram alerts are off. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to enable them (see the README).';return}
   const act=al.active||[];b.className='pill'+(act.length?' alarm':'');
   b.innerHTML='🔔<span class="pt"> Telegram</span>'+(act.length?` · <b>${act.length}<span class="pt"> active</span></b>`:'')+(al.last_error?' <span style="color:var(--bad)">⚠<span class="pt"> send failing</span></span>':'');
-  const lim=al.limits||{},rule=m=>m==='offset'&&lim.offset_ms?`offset beyond ±${msText(lim.offset_ms)}`:m==='sats'&&lim.min_sats?`satellites used below ${lim.min_sats}`:m==='spike'&&lim.spike_factor?`request rate above ${lim.spike_factor}× usual`:m;
+  const lim=al.limits||{},rule=m=>m==='offset'&&lim.offset_ms?`offset beyond ±${msText(lim.offset_ms)}`:m==='sats'&&lim.min_sats?`satellites used below ${lim.min_sats}`:m==='spike'&&lim.spike_factor?`request rate above ${lim.spike_factor}× usual`:m==='restart'?'service restarts':m;
   b.title=['Telegram alerts on. Watching: '+(al.monitoring||[]).map(rule).join(', ')+'.',
     al.grace_left>0?`Startup grace: no alerts for another ${span(al.grace_left)}.`:'',
     ...act.map(a=>`ACTIVE since ${new Date(a.since*1000).toLocaleTimeString()}: ${a.title}. ${localTimes(a.detail,a.since)}`),

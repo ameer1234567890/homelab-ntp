@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tiny init for homelab-ntp: runs gpsd, chronyd and the dashboard; restarts any that die
 (waiting longer each time one keeps dying), and a dashboard, chronyd or gpsd that hangs."""
-import os, shlex, shutil, signal, subprocess, sys, time
-import watchdog
+import os, shlex, shutil, signal, subprocess, sys, tempfile, time
+import notices, watchdog
 
 DEMO = os.environ.get("DEMO") == "1"
 GPSD_PORT = 2947   # where the gpsd started here listens
@@ -63,9 +63,10 @@ def watchdogs(services):
     return dogs
 
 class Supervisor:
-    def __init__(self, services, dogs, popen=subprocess.Popen, now=time.monotonic, sleep=time.sleep, log=log):
+    def __init__(self, services, dogs, popen=subprocess.Popen, now=time.monotonic, sleep=time.sleep, log=log, report=lambda service, why: None):
         self.services, self.dogs, self.popen, self.now, self.sleep, self.log = services, dogs, popen, now, sleep, log
         self.procs, self.stopping = {}, False
+        self.report, self.hung = report, set()   # hung: stopped by us, so their exit is reported as a hang
         self.backoff = {n: watchdog.Backoff(now) for n in services}
         self.retry_at = {}   # exited services -> when to start them again; waited for here without blocking the checks on the others
 
@@ -87,11 +88,13 @@ class Supervisor:
             elif p.poll() is not None:
                 delay = self.backoff[n].exited()
                 self.log(f"{n} exited with {p.returncode}; restarting in {delay}s")
+                what = "stopped responding" if n in self.hung else f"exited with code {p.returncode}"
+                self.hung.discard(n); self.report(n, f"It {what}; the supervisor restarts it after {delay}s.")
                 self.retry_at[n] = self.now() + delay
         for n, dog in self.dogs.items():
             p = self.procs[n]
             if not self.stopping and p.poll() is None and dog.should_restart():
-                self.log(f"{n} is hung; stopping it so it can be restarted")
+                self.log(f"{n} is hung; stopping it so it can be restarted"); self.hung.add(n)
                 p.terminate()                          # lets it save its state
                 try: p.wait(8)
                 except subprocess.TimeoutExpired: p.kill(); p.wait()
@@ -111,7 +114,9 @@ class Supervisor:
 
 def main():
     services = build_services()
-    supervisor = Supervisor(services, watchdogs(services))
+    path = os.path.join(tempfile.mkdtemp(prefix="homelab-ntp-"), "restarts.jsonl")
+    os.environ["RESTART_NOTICES"] = path   # inherited by the dashboard, which reads them
+    supervisor = Supervisor(services, watchdogs(services), report=lambda service, why: notices.post(path, service, why))
     signal.signal(signal.SIGTERM, supervisor.stop); signal.signal(signal.SIGINT, supervisor.stop)
     supervisor.run()
 

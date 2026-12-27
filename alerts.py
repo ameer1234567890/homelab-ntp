@@ -64,7 +64,7 @@ DEFAULT_MIN_SATS = 4           # the 'sats' rule fires when fewer satellites tha
 GPS_MAX_AGE = 15               # seconds without a GPS update before the data is called stale
 DEFAULT_SPIKE_FACTOR = 3.0     # the 'spike' rule fires when the recent request rate is this many times the usual rate...
 DEFAULT_SPIKE_MIN_RPS = 5.0    # ...and at least this many requests per second (a jump from 0.1 to 0.5 req/s is not worth a message)
-RULES = ("sync", "gps", "falseticker", "offset", "sats", "spike")
+RULES = ("sync", "gps", "falseticker", "offset", "sats", "spike", "restart")
 LOCAL_REFIDS = ("7F7F",)   # chrony's `local` directive reports refid 7F7F0101: time comes from the free-running local clock
 
 
@@ -272,6 +272,10 @@ class Alerts:
         if lines: text += "\n\n" + "\n".join(html.escape(x if x.startswith("•") else "· " + x) for x in lines)
         if self.url: text += f'\n<a href="{html.escape(self.url, quote=True)}">Open dashboard</a>'
         return text
+
+    def notice(self, title, detail):
+        """A one-off message, for something that happened and is over (nothing to recover from)."""
+        self.send(self._msg("🟠", title, detail))
 
     def active(self):
         with self.lock:

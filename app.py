@@ -4,7 +4,7 @@ import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, sys,
 from collections import deque
 from http.server import ThreadingHTTPServer
 from urllib.parse import unquote
-import alerts, demodata, events, gpsd, httpapi, served, sourcehistory, sourcenames
+import alerts, demodata, events, gpsd, httpapi, notices, served, sourcehistory, sourcenames
 from chrony import chrony_version, read_chrony
 from gpsd import GNSS
 
@@ -371,6 +371,18 @@ ALERTS = alerts.Alerts(send=_alert_send, report=record, name=ALERT_NAME, after=_
                        store=os.path.join(_data_dir(), "alerts-active.json"), log=log)
 _last_test = [0.0]
 
+RESTART_NOTICES = os.environ.get("RESTART_NOTICES")   # set by supervisor.py
+_restart_told = {}   # service -> when a message about it was last sent
+def report_restarts():
+    """Every restart by the supervisor goes to the event log (repeats fold into one row). With 'restart' in ALERT_ON it
+    is also sent to Telegram, at most once an hour per service, so a crash loop does not flood the chat."""
+    if not RESTART_NOTICES: return
+    for service, why in notices.take(RESTART_NOTICES):
+        record("warn", "restart", f"{service} restarted", why, key=f"restart:{service}")
+        now = time.monotonic()
+        if "restart" in ALERT_ON and now - _restart_told.get(service, -3600.0) >= 3600:
+            _restart_told[service] = now; ALERTS.notice(f"{service} restarted", why)
+
 def alert_tick():
     """Judge the current state and let the alert state machine announce changes. Never raises."""
     if DEMO: return
@@ -491,7 +503,7 @@ def poller():
     last_flush = time.time()
     while True:
         _beat[0] = time.monotonic()
-        _guarded("poll", poll_once); _guarded("alerts", alert_tick)
+        _guarded("poll", poll_once); _guarded("alerts", alert_tick); _guarded("restart reports", report_restarts)
         if time.time() - last_flush >= 30:
             _guarded("saving history", HISTORY.flush, time.time()); _guarded("saving source history", SRCHIST.flush, time.time())
             _guarded("saving request counts", SERVED.flush); last_flush = time.time()
