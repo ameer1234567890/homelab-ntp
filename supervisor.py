@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tiny init for homelab-ntp: runs gpsd, chronyd and the dashboard; restarts any that die
-(waiting longer each time one keeps dying), and a dashboard that hangs."""
+(waiting longer each time one keeps dying), and a dashboard or chronyd that hangs."""
 import os, shlex, shutil, signal, subprocess, sys, time
 import watchdog
 
@@ -53,12 +53,14 @@ services["dashboard"] = [sys.executable, "-u", os.path.join(os.path.dirname(os.p
 procs, stopping = {}, False
 backoff = {n: watchdog.Backoff() for n in services}
 retry_at = {}   # exited services -> when to start them again; waited for here without blocking the checks on the others
-dog = watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)
+dogs = {"dashboard": watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)}
+if "chronyd" in services:
+    dogs["chronyd"] = watchdog.Watchdog(None, log=log, probe=watchdog.probe_chrony, name="chronyd", only_after_success=True)
 def start(n):
     log(f"starting {n}: {' '.join(services[n])}")
     procs[n] = subprocess.Popen(services[n])
     backoff[n].started()
-    if n == "dashboard": dog.reset()
+    if n in dogs: dogs[n].reset()
 
 def stop(*_):
     global stopping; stopping = True
@@ -78,12 +80,13 @@ while not stopping:
             delay = backoff[n].exited()
             log(f"{n} exited with {p.returncode}; restarting in {delay}s")
             retry_at[n] = time.monotonic() + delay
-    p = procs["dashboard"]
-    if not stopping and p.poll() is None and dog.should_restart():
-        log("dashboard is hung; stopping it so it can be restarted")
-        p.terminate()                          # lets it save its history
-        try: p.wait(8)
-        except subprocess.TimeoutExpired: p.kill(); p.wait()
+    for n, dog in dogs.items():
+        p = procs[n]
+        if not stopping and p.poll() is None and dog.should_restart():
+            log(f"{n} is hung; stopping it so it can be restarted")
+            p.terminate()                          # lets it save its state
+            try: p.wait(8)
+            except subprocess.TimeoutExpired: p.kill(); p.wait()
 
 log("shutting down")
 for p in procs.values(): p.terminate()

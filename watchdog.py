@@ -1,6 +1,6 @@
-"""The supervisor's restart decisions: how long to wait before starting a service that exited, and when a dashboard
-that is still running but no longer working should be restarted."""
-import http.client, time
+"""The supervisor's restart decisions: how long to wait before starting a service that exited, and when one that is
+still running but no longer working (the dashboard or chronyd) should be restarted."""
+import http.client, subprocess, time
 
 GRACE, EVERY, FAILS = 60, 30, 3   # seconds after a (re)start before the first check, seconds between checks, failures in a row
 
@@ -15,6 +15,14 @@ def probe(port, timeout=4):
     finally:
         c.close()
     return body if body.startswith("stuck") else None
+
+def probe_chrony(_=None, timeout=8):
+    """None if chronyd answers chronyc, else why not. Only the local daemon is asked, so an offline network does not count."""
+    try:
+        r = subprocess.run(["chronyc", "-n", "tracking"], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"no answer from chronyc ({e.__class__.__name__})"
+    return None if r.returncode == 0 else (r.stdout + r.stderr).strip() or f"chronyc exited with {r.returncode}"
 
 FIRST_DELAY, MAX_DELAY, STABLE = 3, 60, 60   # seconds; a service that ran for STABLE starts again from FIRST_DELAY
 
@@ -31,15 +39,19 @@ class Backoff:
         return self.delay
 
 class Watchdog:
-    def __init__(self, port, log=print, now=time.monotonic, probe=probe):
-        self.port, self.log, self.now, self.probe = port, log, now, probe
+    def __init__(self, target, log=print, now=time.monotonic, probe=probe, name="dashboard", only_after_success=False):
+        """only_after_success: never restart a service that has not once answered. A setup where the check itself cannot
+        work would otherwise be restarted for ever."""
+        self.target, self.log, self.now, self.probe, self.name = target, log, now, probe, name
+        self.armed = not only_after_success
         self.reset()
     def reset(self):   # call whenever the dashboard is started
         self.failures, self.due = 0, self.now() + GRACE
     def should_restart(self):
         if self.now() < self.due: return False
         self.due = self.now() + EVERY
-        why = self.probe(self.port)
-        if why is None: self.failures = 0; return False
-        self.failures += 1; self.log(f"dashboard check {self.failures}/{FAILS} failed: {why}")
+        why = self.probe(self.target)
+        if why is None: self.failures, self.armed = 0, True; return False
+        if not self.armed: return False
+        self.failures += 1; self.log(f"{self.name} check {self.failures}/{FAILS} failed: {why}")
         return self.failures >= FAILS

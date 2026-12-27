@@ -20,6 +20,24 @@ class Decision(unittest.TestCase):
     def test_a_restart_gets_a_new_grace_period(self):
         self.check(60); self.check(30); self.check(30); self.dog.reset(); self.assertFalse(self.check(59)); self.assertEqual(self.dog.failures, 0)
 
+class Chrony(unittest.TestCase):
+    def setUp(self):
+        self.t = [0.0]; self.answer = "506 Cannot talk to daemon"
+        self.dog = watchdog.Watchdog(None, log=lambda m: None, now=lambda: self.t[0], probe=lambda _: self.answer, only_after_success=True)
+    def check(self, after=60):
+        self.t[0] += after; return self.dog.should_restart()
+    def test_one_that_never_answered_is_left_alone(self): self.assertEqual([self.check() for _ in range(6)], [False] * 6)
+    def test_one_that_stops_answering_is_restarted_even_across_restarts(self):
+        hung, self.answer = self.answer, None; self.check(); self.answer = hung
+        self.assertEqual([self.check(), self.check(), self.check()], [False, False, True])
+        self.dog.reset(); self.assertEqual([self.check(), self.check(), self.check()], [False, False, True])
+    def test_probe(self):
+        done = lambda rc: mock.patch.object(watchdog.subprocess, "run", return_value=mock.Mock(returncode=rc, stdout="506 Cannot talk to daemon\n", stderr=""))
+        with done(0): self.assertIsNone(watchdog.probe_chrony())
+        with done(1): self.assertEqual(watchdog.probe_chrony(), "506 Cannot talk to daemon")
+        with mock.patch.object(watchdog.subprocess, "run", side_effect=watchdog.subprocess.TimeoutExpired("chronyc", 8)):
+            self.assertIn("no answer", watchdog.probe_chrony())
+
 class Delay(unittest.TestCase):
     def setUp(self):
         self.t = [1000.0]; self.b = watchdog.Backoff(now=lambda: self.t[0])
