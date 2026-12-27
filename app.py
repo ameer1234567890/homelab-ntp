@@ -4,7 +4,7 @@ import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, sys,
 from collections import deque
 from http.server import ThreadingHTTPServer
 from urllib.parse import unquote
-import alerts, demodata, events, gpsd, httpapi, notices, served, sourcehistory, sourcenames
+import alerts, demodata, durable, events, gpsd, httpapi, notices, served, sourcehistory, sourcenames
 from chrony import chrony_version, read_chrony
 from gpsd import GNSS
 
@@ -136,7 +136,7 @@ def _load_dict(path, valid):
 def _atomic_write(path, obj):
     tmp = path + ".tmp"
     with open(tmp, "w") as fh: json.dump(obj, fh, indent=1, sort_keys=True); fh.flush(); os.fsync(fh.fileno())   # on disk before it takes the old file's place
-    os.replace(tmp, path)
+    durable.replace(tmp, path)
 
 def _persist():   # caller holds names_lock
     _atomic_write(SOURCE_NAMES_FILE, source_names)
@@ -249,7 +249,7 @@ class History:
     def _rewrite(self):                                     # caller holds the lock: the file becomes exactly the samples in memory
         tmp = self.path + ".tmp"
         with open(tmp, "w") as fh: fh.write(self._lines(self.samples)); fh.flush(); os.fsync(fh.fileno())
-        os.replace(tmp, self.path); self.file_lines = len(self.samples)
+        durable.replace(tmp, self.path); self.file_lines = len(self.samples)
 
     def _flush(self, now=None):
         ref = now if now is not None else (self.samples[-1][0] if self.samples else None)

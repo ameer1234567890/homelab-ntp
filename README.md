@@ -344,6 +344,7 @@ static/app.js      the dashboard's JavaScript (no build step, no libraries)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
 docs/            reference tables: environment variables and the HTTP API
 notices.py       passes the supervisor's restarts to the dashboard
+durable.py       file writes that survive a power cut
 watchdog.py      the supervisor's restart delays, and when the dashboard, chronyd or gpsd has hung
 tests/           unit tests (chrony parsing, poller, history, per-source history, alerts, HTTP API, source names)
 config/chrony.conf default chrony config baked into the image

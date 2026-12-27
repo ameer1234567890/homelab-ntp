@@ -10,6 +10,7 @@ A row that is updated moves to the newest position, so what is happening now is 
 File format, one JSON value per line, replayed in order: an event row (a new row, or the new state of an existing id, which
 then moves to the end) or {"id": N, "del": true}."""
 import json, os, threading, time
+import durable
 
 LEVELS = ("error", "warn", "ok", "info")
 PROBLEMS = ("error", "warn")
@@ -73,7 +74,7 @@ class EventLog:
             with open(tmp, "w", encoding="utf-8") as fh:
                 for e in self.items: fh.write(json.dumps(e, ensure_ascii=False) + "\n")
                 fh.flush(); os.fsync(fh.fileno())
-            os.replace(tmp, self.path); self._since_compact = 0
+            durable.replace(tmp, self.path); self._since_compact = 0
         except OSError as e:
             self.log(f"events: cannot rewrite {self.path}: {e}")
             if strict: raise
@@ -82,8 +83,11 @@ class EventLog:
         """ops: [('put', row) | ('del', id)] in order. Appended; the file is rewritten compactly every `size` appends."""
         if not self.path: return
         try:
+            new = not os.path.exists(self.path)
             with open(self.path, "a", encoding="utf-8") as fh:
                 for op, v in ops: fh.write(json.dumps(v if op == "put" else {"id": v, "del": True}, ensure_ascii=False) + "\n")
+                fh.flush(); os.fsync(fh.fileno())      # events are few, and each is worth keeping through a power cut
+            if new: durable.sync_folder(self.path)
             self._since_compact += len(ops)
             if self._since_compact >= self.size: self._rewrite()
         except OSError as ex: self.log(f"events: cannot write {self.path}: {ex}")

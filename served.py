@@ -12,6 +12,7 @@ File format, one JSON value per line:
                                                          the reference for the next difference after a restart)
 Counters are [ntp requests, dropped requests, NTS-KE connections]."""
 import bisect, json, math, os, threading, time
+import durable
 
 WINDOWS = {"1h": 60, "24h": 24 * 60, "7d": 7 * 24 * 60, "30d": 30 * 24 * 60}     # in minutes
 RETAIN_MINUTES = WINDOWS["30d"] + 60                                                # a little slack beyond the longest window
@@ -257,5 +258,5 @@ class Served:
                 v = self.buckets.get(m, [0, 0, 0])
                 fh.write(json.dumps([m] + v + (self.last_raw if m == keys[-1] and self.last_raw else []), separators=(",", ":")) + "\n"); n += 1
             fh.flush(); os.fsync(fh.fileno())
-        os.replace(tmp, self.path)
+        durable.replace(tmp, self.path)
         self.file_lines, self.last_compact, self.pending, self.raw_dirty = n, now, {}, False

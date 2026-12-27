@@ -8,6 +8,7 @@ the local clock. Points are kept for `retention` seconds and persisted as JSON l
 """
 import json, math, os, threading, time
 from collections import deque
+import durable
 
 RETENTION = 24 * 3600
 
@@ -88,7 +89,7 @@ class SourceHistory:
         rows = sorted((t, k, v) for k, d in self.series.items() for t, v in d)
         tmp = self.path + ".tmp"
         with open(tmp, "w") as fh: fh.write(self._lines(rows)); fh.flush(); os.fsync(fh.fileno())
-        os.replace(tmp, self.path); self.file_lines = len(rows)
+        durable.replace(tmp, self.path); self.file_lines = len(rows)
 
     def flush(self, now=None):
         """Write pending points. `now` (the real time) also expires old points when nothing new arrives."""

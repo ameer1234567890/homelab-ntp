@@ -6,6 +6,7 @@ Three parts, each testable on its own:
   Telegram    delivers messages: queued, retried with backoff (the internet may be down exactly when sync is lost)
 """
 import html, json, os, queue, re, threading, time, urllib.error, urllib.request
+import durable
 
 
 def secret(name, default=""):
@@ -262,7 +263,7 @@ class Alerts:
             with open(tmp, "w") as fh:
                 json.dump({k: dict(began=v["began"], text=v["text"]) for k, v in self.keys.items() if v["active"]}, fh)
                 fh.flush(); os.fsync(fh.fileno())
-            os.replace(tmp, self.store)
+            durable.replace(tmp, self.store)
         except OSError as e: self.log(f"alerts: cannot save state: {e}")
 
     def _msg(self, icon, head, detail, extra="", lines=()):
