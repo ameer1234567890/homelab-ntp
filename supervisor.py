@@ -36,60 +36,80 @@ def chrony_args_without_gps():
     log(f"GPS disabled: removed {removed} refclock line(s) from {src}" if removed else f"GPS disabled: no refclock lines in {src}")
     return ["-f", out]
 
-services = {}  # name -> cmd
-if DEMO:
-    log("DEMO=1: running dashboard only")
-else:
-    prepare()
-    if not GPS_ENABLED:
-        log("GPS_ENABLED=0: GPS disabled (no gpsd, network sources only)")
-    elif os.path.exists(GPS_DEVICE):
-        services["gpsd"] = ["gpsd", "-N", "-n", "-S", "2947"] + (["-G"] if GPSD_LISTEN_ALL else []) + [GPS_DEVICE]
+def build_services():
+    """name -> command, in the order they are started. Prepares chrony's directories when it is going to run."""
+    services = {}
+    if DEMO:
+        log("DEMO=1: running dashboard only")
     else:
-        log(f"WARNING: {GPS_DEVICE} not found, starting without GPS (network sources only)")
-    services["chronyd"] = ["chronyd"] + CHRONYD_ARGS + (chrony_args_without_gps() if not GPS_ENABLED else [])
-services["dashboard"] = [sys.executable, "-u", os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")]
+        prepare()
+        if not GPS_ENABLED:
+            log("GPS_ENABLED=0: GPS disabled (no gpsd, network sources only)")
+        elif os.path.exists(GPS_DEVICE):
+            services["gpsd"] = ["gpsd", "-N", "-n", "-S", "2947"] + (["-G"] if GPSD_LISTEN_ALL else []) + [GPS_DEVICE]
+        else:
+            log(f"WARNING: {GPS_DEVICE} not found, starting without GPS (network sources only)")
+        services["chronyd"] = ["chronyd"] + CHRONYD_ARGS + (chrony_args_without_gps() if not GPS_ENABLED else [])
+    services["dashboard"] = [sys.executable, "-u", os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")]
+    return services
 
-procs, stopping = {}, False
-backoff = {n: watchdog.Backoff() for n in services}
-retry_at = {}   # exited services -> when to start them again; waited for here without blocking the checks on the others
-dogs = {"dashboard": watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)}
-if "chronyd" in services:
-    dogs["chronyd"] = watchdog.Watchdog(None, log=log, probe=watchdog.probe_chrony, name="chronyd", only_after_success=True)
-def start(n):
-    log(f"starting {n}: {' '.join(services[n])}")
-    procs[n] = subprocess.Popen(services[n])
-    backoff[n].started()
-    if n in dogs: dogs[n].reset()
+def watchdogs(services):
+    dogs = {"dashboard": watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)}
+    if "chronyd" in services:
+        dogs["chronyd"] = watchdog.Watchdog(None, log=log, probe=watchdog.probe_chrony, name="chronyd", only_after_success=True)
+    return dogs
 
-def stop(*_):
-    global stopping; stopping = True
-signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
+class Supervisor:
+    def __init__(self, services, dogs, popen=subprocess.Popen, now=time.monotonic, sleep=time.sleep, log=log):
+        self.services, self.dogs, self.popen, self.now, self.sleep, self.log = services, dogs, popen, now, sleep, log
+        self.procs, self.stopping = {}, False
+        self.backoff = {n: watchdog.Backoff(now) for n in services}
+        self.retry_at = {}   # exited services -> when to start them again; waited for here without blocking the checks on the others
 
-for n in services:
-    start(n)
-    if n == "gpsd": time.sleep(1.5)  # let gpsd create its SHM segment before chronyd attaches
+    def start(self, n):
+        self.log(f"starting {n}: {' '.join(self.services[n])}")
+        self.procs[n] = self.popen(self.services[n])
+        self.backoff[n].started()
+        if n in self.dogs: self.dogs[n].reset()
 
-while not stopping:
-    time.sleep(1)
-    for n, p in list(procs.items()):
-        if stopping: break
-        if n in retry_at:
-            if time.monotonic() >= retry_at[n]: del retry_at[n]; start(n)
-        elif p.poll() is not None:
-            delay = backoff[n].exited()
-            log(f"{n} exited with {p.returncode}; restarting in {delay}s")
-            retry_at[n] = time.monotonic() + delay
-    for n, dog in dogs.items():
-        p = procs[n]
-        if not stopping and p.poll() is None and dog.should_restart():
-            log(f"{n} is hung; stopping it so it can be restarted")
-            p.terminate()                          # lets it save its state
+    def stop(self, *_):
+        self.stopping = True
+
+    def tick(self):
+        """One pass: restart what exited, once its delay is over, and stop what has hung so a later pass restarts it."""
+        for n, p in list(self.procs.items()):
+            if self.stopping: return
+            if n in self.retry_at:
+                if self.now() >= self.retry_at[n]: del self.retry_at[n]; self.start(n)
+            elif p.poll() is not None:
+                delay = self.backoff[n].exited()
+                self.log(f"{n} exited with {p.returncode}; restarting in {delay}s")
+                self.retry_at[n] = self.now() + delay
+        for n, dog in self.dogs.items():
+            p = self.procs[n]
+            if not self.stopping and p.poll() is None and dog.should_restart():
+                self.log(f"{n} is hung; stopping it so it can be restarted")
+                p.terminate()                          # lets it save its state
+                try: p.wait(8)
+                except subprocess.TimeoutExpired: p.kill(); p.wait()
+
+    def run(self):
+        for n in self.services:
+            self.start(n)
+            if n == "gpsd": self.sleep(1.5)  # let gpsd create its SHM segment before chronyd attaches
+        while not self.stopping:
+            self.sleep(1)
+            self.tick()
+        self.log("shutting down")
+        for p in self.procs.values(): p.terminate()
+        for p in self.procs.values():
             try: p.wait(8)
-            except subprocess.TimeoutExpired: p.kill(); p.wait()
+            except subprocess.TimeoutExpired: p.kill()
 
-log("shutting down")
-for p in procs.values(): p.terminate()
-for p in procs.values():
-    try: p.wait(8)
-    except subprocess.TimeoutExpired: p.kill()
+def main():
+    services = build_services()
+    supervisor = Supervisor(services, watchdogs(services))
+    signal.signal(signal.SIGTERM, supervisor.stop); signal.signal(signal.SIGINT, supervisor.stop)
+    supervisor.run()
+
+if __name__ == "__main__": main()
