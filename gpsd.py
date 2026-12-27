@@ -48,7 +48,6 @@ class Gpsd:
         while True:
             try:
                 with socket.create_connection(self.address, timeout=5) as s:
-                    if self.data.pop("error", None): self.log("gpsd: reconnected"); self.record("ok", "gpsd", "gpsd connection restored", f"Reading from {self.address[0]}:{self.address[1]} again.")
                     s.sendall(b'?WATCH={"enable":true,"json":true};\n')
                     s.settimeout(30)
                     buf = b""
@@ -58,8 +57,12 @@ class Gpsd:
                         buf += d
                         while b"\n" in buf:
                             line, buf = buf.split(b"\n", 1)
-                            try: self.handle(json.loads(line))
+                            try: m = json.loads(line); self.handle(m)
                             except ValueError: continue
+                            # Recovered only once the receiver's data flows: a frozen gpsd still accepts connections, and
+                            # one with a silent receiver still greets us, so neither of those proves anything.
+                            if m.get("class") in ("TPV", "SKY") and self.data.pop("error", None):
+                                self.log("gpsd: reconnected"); self.record("ok", "gpsd", "gpsd connection restored", f"Reading from {self.address[0]}:{self.address[1]} again.")
                 msg = "gpsd closed the connection"   # reached only when recv() returned b""
                 if self.data.get("error") != msg: self.log("gpsd: " + msg); self.record("warn", "gpsd", "gpsd connection problem", msg)
                 self.data["error"] = msg
