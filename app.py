@@ -135,7 +135,7 @@ def _load_dict(path, valid):
 
 def _atomic_write(path, obj):
     tmp = path + ".tmp"
-    with open(tmp, "w") as fh: json.dump(obj, fh, indent=1, sort_keys=True)
+    with open(tmp, "w") as fh: json.dump(obj, fh, indent=1, sort_keys=True); fh.flush(); os.fsync(fh.fileno())   # on disk before it takes the old file's place
     os.replace(tmp, path)
 
 def _persist():   # caller holds names_lock

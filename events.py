@@ -72,6 +72,7 @@ class EventLog:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 for e in self.items: fh.write(json.dumps(e, ensure_ascii=False) + "\n")
+                fh.flush(); os.fsync(fh.fileno())
             os.replace(tmp, self.path); self._since_compact = 0
         except OSError as e:
             self.log(f"events: cannot rewrite {self.path}: {e}")

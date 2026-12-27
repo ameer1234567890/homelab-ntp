@@ -261,6 +261,7 @@ class Alerts:
             tmp = self.store + ".tmp"
             with open(tmp, "w") as fh:
                 json.dump({k: dict(began=v["began"], text=v["text"]) for k, v in self.keys.items() if v["active"]}, fh)
+                fh.flush(); os.fsync(fh.fileno())
             os.replace(tmp, self.store)
         except OSError as e: self.log(f"alerts: cannot save state: {e}")
 
