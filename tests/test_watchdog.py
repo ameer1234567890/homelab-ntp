@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import app, watchdog
+import app, supervisor, watchdog
 
 class Decision(unittest.TestCase):
     def setUp(self):
@@ -37,6 +37,22 @@ class Chrony(unittest.TestCase):
         with done(1): self.assertEqual(watchdog.probe_chrony(), "506 Cannot talk to daemon")
         with mock.patch.object(watchdog.subprocess, "run", side_effect=watchdog.subprocess.TimeoutExpired("chronyc", 8)):
             self.assertIn("no answer", watchdog.probe_chrony())
+
+class Gpsd(unittest.TestCase):
+    def listen(self):
+        s = socket.socket(); self.addCleanup(s.close); s.bind(("127.0.0.1", 0)); s.listen(); return s
+    def test_one_that_greets_is_alive(self):
+        s = self.listen()
+        def greet():
+            c, _ = s.accept()
+            with c: c.sendall(b'{"class":"VERSION"}\n')
+        threading.Thread(target=greet, daemon=True).start()
+        self.assertIsNone(watchdog.probe_gpsd(s.getsockname()[1]))
+    def test_one_that_accepts_and_says_nothing_is_not(self):
+        self.assertIn("no greeting", watchdog.probe_gpsd(self.listen().getsockname()[1], timeout=0.2))
+    def test_it_is_watched_only_when_it_runs(self):
+        self.assertIn("gpsd", supervisor.watchdogs({"gpsd": [], "dashboard": []}))
+        self.assertNotIn("gpsd", supervisor.watchdogs({"dashboard": []}))
 
 class Delay(unittest.TestCase):
     def setUp(self):

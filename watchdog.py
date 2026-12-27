@@ -1,6 +1,6 @@
 """The supervisor's restart decisions: how long to wait before starting a service that exited, and when one that is
-still running but no longer working (the dashboard or chronyd) should be restarted."""
-import http.client, subprocess, time
+still running but no longer working (the dashboard, chronyd or gpsd) should be restarted."""
+import http.client, socket, subprocess, time
 
 GRACE, EVERY, FAILS = 60, 30, 3   # seconds after a (re)start before the first check, seconds between checks, failures in a row
 
@@ -23,6 +23,15 @@ def probe_chrony(_=None, timeout=8):
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"no answer from chronyc ({e.__class__.__name__})"
     return None if r.returncode == 0 else (r.stdout + r.stderr).strip() or f"chronyc exited with {r.returncode}"
+
+def probe_gpsd(port, timeout=4):
+    """None if gpsd greets a new connection, else why not. It does so with or without receiver data, so a missing fix or an
+    unplugged antenna does not count. (A frozen gpsd still accepts the connection, so connecting alone proves nothing.)"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+            return None if s.recv(64) else "gpsd closed the connection without a greeting"
+    except OSError as e:
+        return f"no greeting from gpsd ({e.__class__.__name__})"
 
 FIRST_DELAY, MAX_DELAY, STABLE = 3, 60, 60   # seconds; a service that ran for STABLE starts again from FIRST_DELAY
 

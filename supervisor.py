@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Tiny init for homelab-ntp: runs gpsd, chronyd and the dashboard; restarts any that die
-(waiting longer each time one keeps dying), and a dashboard or chronyd that hangs."""
+(waiting longer each time one keeps dying), and a dashboard, chronyd or gpsd that hangs."""
 import os, shlex, shutil, signal, subprocess, sys, time
 import watchdog
 
 DEMO = os.environ.get("DEMO") == "1"
+GPSD_PORT = 2947   # where the gpsd started here listens
 GPS_DEVICE = os.environ.get("GPS_DEVICE", "/dev/ttyACM0")
 GPS_ENABLED = os.environ.get("GPS_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")  # off: no gpsd, no GPS refclock
 GPSD_LISTEN_ALL = os.environ.get("GPSD_LISTEN_ALL") == "1"      # off by default: only the dashboard needs gpsd
@@ -46,7 +47,7 @@ def build_services():
         if not GPS_ENABLED:
             log("GPS_ENABLED=0: GPS disabled (no gpsd, network sources only)")
         elif os.path.exists(GPS_DEVICE):
-            services["gpsd"] = ["gpsd", "-N", "-n", "-S", "2947"] + (["-G"] if GPSD_LISTEN_ALL else []) + [GPS_DEVICE]
+            services["gpsd"] = ["gpsd", "-N", "-n", "-S", str(GPSD_PORT)] + (["-G"] if GPSD_LISTEN_ALL else []) + [GPS_DEVICE]
         else:
             log(f"WARNING: {GPS_DEVICE} not found, starting without GPS (network sources only)")
         services["chronyd"] = ["chronyd"] + CHRONYD_ARGS + (chrony_args_without_gps() if not GPS_ENABLED else [])
@@ -57,6 +58,8 @@ def watchdogs(services):
     dogs = {"dashboard": watchdog.Watchdog(int(os.environ.get("PORT") or 8080), log=log)}
     if "chronyd" in services:
         dogs["chronyd"] = watchdog.Watchdog(None, log=log, probe=watchdog.probe_chrony, name="chronyd", only_after_success=True)
+    if "gpsd" in services:
+        dogs["gpsd"] = watchdog.Watchdog(GPSD_PORT, log=log, probe=watchdog.probe_gpsd, name="gpsd", only_after_success=True)
     return dogs
 
 class Supervisor:

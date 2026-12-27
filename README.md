@@ -279,7 +279,7 @@ docker exec homelab-ntp nslookup time.cloudflare.com
 
 **All my clients seem to come from one address.** With published ports (bridge networking), Docker's NAT can hide the real client addresses from chrony. That matters for the rate limit (`ratelimit` counts requests per client address, so everyone behind one address is limited as one) and for `allow`/`deny`. The dashboard does not list clients, but you can look at what chrony sees with `docker exec homelab-ntp chronyc clients`. Use `network_mode: host` instead of `ports:` if chrony needs the real addresses, and remember the dashboard is then on whatever `PORT` is set.
 
-**Container shows `unhealthy`.** The health check requests `/healthz` on `PORT`. Make sure `PORT` matches the port the dashboard actually listens on. A `503` usually means the dashboard cannot read chrony; the error is shown on the dashboard and in the container log. If the dashboard itself hangs (no answer, or a `503` starting with `stuck`), it is restarted automatically after a few minutes at most. So is `chronyd` if it stops answering `chronyc`.
+**Container shows `unhealthy`.** The health check requests `/healthz` on `PORT`. Make sure `PORT` matches the port the dashboard actually listens on. A `503` usually means the dashboard cannot read chrony; the error is shown on the dashboard and in the container log. If the dashboard itself hangs (no answer, or a `503` starting with `stuck`), it is restarted automatically after a few minutes at most. So is `chronyd` if it stops answering `chronyc`, and `gpsd` if it stops greeting new connections.
 
 ## Security notes
 
@@ -343,7 +343,7 @@ static/style.css   the page's styles: light and dark theme as CSS variables, res
 static/app.js      the dashboard's JavaScript (no build step, no libraries)
 static/*.svg|ico|png  icon, favicon (SVG + ICO), Apple touch icon
 docs/            reference tables: environment variables and the HTTP API
-watchdog.py      the supervisor's restart delays, and when the dashboard or chronyd has hung
+watchdog.py      the supervisor's restart delays, and when the dashboard, chronyd or gpsd has hung
 tests/           unit tests (chrony parsing, poller, history, per-source history, alerts, HTTP API, source names)
 config/chrony.conf default chrony config baked into the image
 Dockerfile, docker-compose.yml
