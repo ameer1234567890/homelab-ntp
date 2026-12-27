@@ -31,6 +31,7 @@ class Served:
         # Running sums per window, so reading them is O(1) instead of a pass over up to 43,000 minutes on every poll.
         # Invariant: _sums[k] is the total of the buckets with minute > _cursor - span(k) (future minutes count as "now").
         self._cursor, self._sums = None, None
+        self._spikes = {}            # span -> (key, result) of the last spikes() scan, which holds until its minute is over
 
     # ---------------------------------------------------------------- loading
     def load(self, now=None):
@@ -99,6 +100,7 @@ class Served:
         for i in range(3): b[i] += delta[i]; p[i] += delta[i]; self.total[i] += delta[i]
         if self.since is None or now < self.since: self.since = now
         self._shift(m, delta, +1)
+        if any(m < key[0] for key, _ in self._spikes.values()): self._spikes.clear()   # a minute already judged has changed
 
     # ---------------------------------------------------------------- reading
     def _shift(self, m, v, sign):                           # caller holds the lock: a bucket changed by `v` (sign +1 / -1), keep the running sums true
@@ -184,7 +186,11 @@ class Served:
         now = self.now() if now is None else now
         cur, rm, bm = int(now // 60), max(1, recent // 60), max(1, baseline // 60)
         first = cur - math.ceil(span / 60)
-        with self.lock: ntp = {m: v[0] for m, v in self.buckets.items()}
+        key = (cur, factor, floor, recent, baseline, min_minutes)
+        with self.lock:
+            hit = self._spikes.get(span)
+            if hit and hit[0] == key: return hit[1]
+            ntp = {m: v[0] for m, v in self.buckets.items()}
         if not ntp: return []
         start = max(first - bm, min(ntp))          # begin early, so a spike already under way at the left edge is known
         usual_of = sorted(ntp[m] for m in range(start - rm - bm, start - rm) if m in ntp)     # the baseline window, kept sorted
@@ -206,7 +212,9 @@ class Served:
             if t - rm - bm in ntp: del usual_of[bisect.bisect_left(usual_of, ntp[t - rm - bm])]
         if open_ is not None: out.append(open_)
         since = first * 60
-        return [[a, b, round(r, 4), round(u, 4)] for a, b, r, u in out if (b is None or b >= since)]
+        found = [[a, b, round(r, 4), round(u, 4)] for a, b, r, u in out if (b is None or b >= since)]
+        with self.lock: self._spikes[span] = (key, found)
+        return found
 
     def flush(self, now=None):
         with self.lock: self._flush(self.now() if now is None else now)

@@ -37,6 +37,20 @@ class Spikes(unittest.TestCase):
         got = [x for a, b, _, _ in found for x in (a, b) if x is not None]
         self.assertGreater(len(got), 4); self.assertEqual(got, [t for t in want if t >= got[0]])
 
+class Cache(unittest.TestCase):
+    def setUp(self): self.s = counts(lambda a: 20 if 100 < a <= 110 else 1)
+    def scan(self, now=T, span=86400, factor=3): return self.s.spikes(span, factor, 5, now=now)
+    def test_reused_within_the_minute(self):
+        first = self.scan(); self.assertIs(self.scan(now=T + 59), first)
+        self.s.add(ntp=50, now=T + 30); self.assertIs(self.scan(now=T + 59), first)     # the minute in progress is not judged yet
+    def test_redone_for_a_new_minute_or_other_settings(self):
+        first = self.scan()
+        self.assertIsNot(self.scan(now=T + 60), first); self.assertEqual(self.scan(factor=30), [])
+    def test_each_range_has_its_own(self):
+        day = self.scan(); self.assertEqual(self.scan(span=3600), []); self.assertIs(self.scan(), day)
+    def test_redone_when_an_earlier_minute_changes(self):
+        self.assertEqual(len(self.scan()), 1); self.s.add(ntp=60000, now=T - 30 * 60); self.assertEqual(len(self.scan()), 2)
+
 class UsualRateOfZero(unittest.TestCase):
     def judge(self, recent, floor=5, **rate):
         snap = dict(rate=dict(recent=recent, usual=0, **rate), chrony=dict(tracking={"refid": "GPS"}, sources=[]))
