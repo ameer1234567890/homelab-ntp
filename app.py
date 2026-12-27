@@ -3,7 +3,7 @@
 import hmac, ipaddress, json, math, os, random, re, shutil, signal, socket, sys, threading, time, traceback
 from collections import deque
 from http.server import ThreadingHTTPServer
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 import alerts, demodata, durable, events, gpsd, httpapi, notices, served, sourcehistory, sourcenames
 from chrony import chrony_version, read_chrony
 from gpsd import GNSS
@@ -51,9 +51,15 @@ if SYNC_WARN_MS >= SYNC_BAD_MS:
     SYNC_WARN_MS, SYNC_BAD_MS = 1.0, 100.0
 
 # ---- optional password for every change made from the dashboard ----
+# Names the dashboard may be reached by, beyond IP addresses and local names (see httpapi.host_allowed). The hosts of ALLOWED_ORIGINS count too.
+ALLOWED_HOSTS = {httpapi.host_name(h) for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()} | {(urlparse(o).hostname or "") for o in ALLOWED_ORIGINS} - {""}
+
 # EDIT_PASSWORD (or EDIT_PASSWORD_FILE for a Docker secret) protects renaming time sources, clearing the event log and the Telegram
 # test message. Unset = open, as before. The UI sends it in the X-Edit-Password header, percent-encoded so any characters survive.
 EDIT_PASSWORD = alerts.secret("EDIT_PASSWORD")
+# A password file that was asked for but yields nothing must not mean "no password": changes are refused until it is fixed.
+EDIT_PASSWORD_BROKEN = not EDIT_PASSWORD and bool(os.environ.get("EDIT_PASSWORD_FILE", "").strip())
+if EDIT_PASSWORD_BROKEN: log("ERROR: EDIT_PASSWORD_FILE is set but the file is missing, unreadable or empty; changes from the dashboard are disabled until it is fixed")
 # Guessing is limited per client address, so one device (or someone on the same network) cannot lock the others out:
 AUTH_MAX_FAILS, AUTH_WINDOW = 5, 60            # this many wrong guesses from one address within this many seconds lock that address for the rest of the window
 AUTH_GLOBAL_MAX = 30                           # backstop against guessing from many addresses at once: this many wrong guesses in total lock everyone for the window
@@ -72,6 +78,7 @@ def _auth_reset():
 def password_problem(header, client="-"):
     """None if the request may proceed, else (status, message). Constant-time compare. After AUTH_MAX_FAILS wrong guesses from one
     address that address is locked out (even for the right password) for the rest of the window; AUTH_GLOBAL_MAX wrong guesses in total lock everyone."""
+    if EDIT_PASSWORD_BROKEN: return 503, "changes are disabled: the file named by EDIT_PASSWORD_FILE could not be read or is empty"
     if not EDIT_PASSWORD: return None
     given, key, note = unquote(header or ""), client_key(client), None
     with _auth_lock:
@@ -153,10 +160,13 @@ def _transaction(mutate):
         source_names.clear(); source_names.update(saved)
         raise
 
+MAX_SOURCE_NAMES = 200   # far more than anyone has sources; stops made-up keys growing the file without end
 def set_source_name(key, name):
     key, name = str(key).strip()[:128], " ".join(str(name).split())[:40]
     if not key: raise ValueError("key required")
     def mutate():
+        if name and key not in source_names and len(source_names) >= MAX_SOURCE_NAMES:
+            raise ValueError(f"there are already {MAX_SOURCE_NAMES} source names; clear one before adding another")
         if name: source_names[key] = name
         else: source_names.pop(key, None)
         return dict(source_names)

@@ -3,7 +3,7 @@
 This module knows how to speak HTTP and nothing else. It reaches the application (state, stores, settings, alert wiring) only through
 `self.ctx`, which app.py binds with make_handler(), so it never imports the application and can be read on its own.
 """
-import base64, gzip, hashlib, html, json, os, re, time
+import base64, gzip, hashlib, html, ipaddress, json, os, re, time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 import events
@@ -73,6 +73,26 @@ def page_csp(page, frame_sources="'self'"):
     return "; ".join(["default-src 'self'", "script-src " + " ".join(["'self'"] + inline_script_hashes(page)), "style-src 'self'", "style-src-attr 'unsafe-inline'",
                       "img-src 'self'", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors " + frame_sources])
 
+# ---- which names the dashboard answers to ----
+# A web page on another site can point its own domain name at this machine (DNS rebinding) and then read and use the dashboard through the
+# visitor's browser. Its requests carry that domain in Host, so names that anyone could register are refused unless listed.
+LOCAL_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost")   # none can be registered publicly
+
+def host_name(host):
+    """'Name.LAN:8080' -> 'name.lan', '[::1]:80' -> '::1'."""
+    host = host.strip().lower()
+    if host.startswith("["): return host[1:].partition("]")[0]
+    return (host.rpartition(":")[0] if host.count(":") == 1 else host).rstrip(".")
+
+def host_allowed(host, extra=()):
+    """May a request with this Host header be served? No header (not a browser), an IP address, a name without a dot, a local suffix,
+    or a name in `extra` ('*' there allows everything)."""
+    if host is None or "*" in extra: return True
+    name = host_name(host)
+    try: ipaddress.ip_address(name.partition("%")[0]); return True
+    except ValueError: pass
+    return bool(name) and ("." not in name or name.endswith(LOCAL_SUFFIXES) or name in extra)
+
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 ASSETS = {"/icon.svg": ("icon.svg", "image/svg+xml"), "/favicon.svg": ("favicon.svg", "image/svg+xml"),
@@ -83,6 +103,7 @@ PAGE_FILES = {"/app.js": ("app.js", "text/javascript; charset=utf-8"),         #
 
 class Handler(BaseHTTPRequestHandler):
     ctx = None      # the application (its module): state, stores and settings, read at request time. Bound by make_handler().
+    timeout = 30    # seconds a connection may sit silent before it is closed, so idle ones cannot pile up threads
     def log_message(self, *a): pass
     def send(self, code, body, ctype, cache="no-store", headers=()):
         extra = []
@@ -109,10 +130,18 @@ class Handler(BaseHTTPRequestHandler):
                 return 403, "origin not allowed"
         return None
 
+    def refuse_host(self):
+        """True, having answered, if the request is for a name this dashboard does not answer to."""
+        host = self.headers.get("Host")
+        if host_allowed(host, self.ctx.ALLOWED_HOSTS): return False
+        self.send(421, f"Host '{host_name(host)[:100]}' is not allowed. Add it to ALLOWED_HOSTS to reach the dashboard by this name.".encode(), "text/plain; charset=utf-8")
+        return True
+
     POST_ROUTES = ("/api/alerts/test", "/api/sources/name", "/api/events/clear")
 
     def do_POST(self):
         path = self.path.split("?")[0]
+        if self.refuse_host(): return
         if path not in self.POST_ROUTES: return self.send(404, b"not found", "text/plain")
         bad = self.csrf_problem()
         if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
@@ -120,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
         if bad: return self.send(bad[0], json.dumps({"error": bad[1]}).encode(), "application/json")
         try:
             n = int(self.headers.get("Content-Length", 0))
-            if n > 4096: raise ValueError("too large")
+            if not 0 <= n <= 4096: raise ValueError("Content-Length must be from 0 to 4096")   # a negative one would read without limit
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError("body must be a JSON object")
             if path == "/api/sources/name": out = {"source_names": self.ctx.set_source_name(b["key"], b.get("name", ""))}
@@ -137,10 +166,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, json.dumps(out).encode(), "application/json")
         except (ValueError, KeyError, TypeError) as e:
             self.send(400, json.dumps({"error": str(e)}).encode(), "application/json")
+        except TimeoutError: self.close_connection = True      # the body never arrived
         except OSError as e:   # disk full / read-only volume: say so instead of dropping the connection
             self.ctx.log(f"POST {path} failed: {e}")
             self.send(500, json.dumps({"error": f"could not save: {e}"}).encode(), "application/json")
     def do_GET(self):
+        if self.refuse_host(): return
         try: self.route_get()
         except Exception as e:
             self.ctx.log(f"GET {self.path} failed: {e!r}")
