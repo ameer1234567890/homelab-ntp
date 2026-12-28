@@ -302,6 +302,7 @@ The footer shows which version is running, for example `v1.4.0`. It comes from t
 - The values are checked before they reach the page (letters, digits and `. _ + -` only, at most 64 characters); anything else falls back to `dev`.
 - The same tag also becomes the image's OCI labels (`docker inspect`), via the workflow's `labels:` setting.
 - Remember that the workflow's image tags use semver, so push tags like `v1.4.0` or `1.4.0`.
+- **GitHub releases are created for you.** After the images are published, the workflow creates a release for the tag, with notes GitHub generates from the changes since the previous one. A tag with a suffix (`v1.5.0-rc.1`) is marked as a pre-release. To release: `git tag v1.5.0 && git push origin v1.5.0`.
 
 ## Development
 
